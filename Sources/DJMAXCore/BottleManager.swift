@@ -218,9 +218,16 @@ public struct BottleManager {
             .appendingPathComponent("drive_c/Program Files (x86)/Steam/steam.exe")
     }
 
-    /// Downloads official Windows `SteamSetup.exe` (~2.3 MB) and installs it into the DJMAX Bottle (intended for Wi-Fi).
-    public static func downloadAndInstallSteam(config: LauncherConfig) async throws -> [String] {
+    /// Downloads official Windows `SteamSetup.exe` (~2.3 MB) and installs it into the DJMAX Bottle.
+    /// Safely detects an existing Steam installation so it never fails with NSIS code 2 when `steam.exe` is already installed/running.
+    public static func downloadAndInstallSteam(config: LauncherConfig, forceReinstall: Bool = false) async throws -> [String] {
         var logs: [String] = []
+        let existingSteam = steamExecutableURL(bottleRootPath: config.bottleRootPath)
+        if !forceReinstall && FileManager.default.fileExists(atPath: existingSteam.path) {
+            logs.append("[Steam] 정품 Steam 클라이언트가 이미 설치되어 있습니다 (\(existingSteam.path)).")
+            return logs
+        }
+
         let bottleURL = URL(fileURLWithPath: config.bottleRootPath, isDirectory: true)
         try FileManager.default.createDirectory(at: bottleURL, withIntermediateDirectories: true)
 
@@ -236,7 +243,14 @@ public struct BottleManager {
         try FileManager.default.moveItem(at: tempURL, to: installerURL)
 
         let wineBin = try EngineManager.resolveActiveWineBinary(for: config.engineTrack)
+        let wineserverBin = wineBin.deletingLastPathComponent().appendingPathComponent("wineserver")
         let env = config.buildLaunchEnvironment(winePrefix: bottleURL.path)
+
+        // Ensure no locked steam.exe process blocks NSIS file extraction
+        if FileManager.default.isExecutableFile(atPath: wineserverBin.path) {
+            try? runWineProcess(executable: wineserverBin, arguments: ["-k"], environment: env)
+        }
+
         logs.append("[Steam] 조용한 설치(/S) 실행 중...")
         try runWineProcess(executable: wineBin, arguments: [installerURL.path, "/S"], environment: env)
         logs.append("[Steam] Steam 기본 클라이언트 설치 완료! 이제 런처에서 디제이맥스를 설치·실행할 수 있습니다.")

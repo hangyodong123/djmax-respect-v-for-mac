@@ -143,11 +143,14 @@ final class LauncherViewModel: ObservableObject {
         isGameRunning = true
         let snapshot = config
 
-        let optLogs = WatchdogGuard.applySessionOptimizations(config: snapshot)
-        optLogs.forEach { appendLog($0) }
-        refreshTelemetry()
-
-        activeActivityToken = InputOptimizer.beginLatencyCriticalActivity()
+        // Only lock out Korean IME & engage low-latency audio guard during actual DJMAX gameplay,
+        // keeping Korean/English typing free when opening Steam just for login or downloading!
+        if !steamOnly {
+            let optLogs = WatchdogGuard.applySessionOptimizations(config: snapshot)
+            optLogs.forEach { appendLog($0) }
+            refreshTelemetry()
+            activeActivityToken = InputOptimizer.beginLatencyCriticalActivity()
+        }
         do {
             let proc = try BottleManager.launchDJMAX(config: snapshot, launchSteamOnly: steamOnly)
             appendLog(steamOnly ? "[Steam] Steam 클라이언트 실행됨 (PID \(proc.processIdentifier))" : "[DJMAX] 저지연 부스터 적용 및 DJMAX RESPECT V 실행됨 (PID \(proc.processIdentifier))")

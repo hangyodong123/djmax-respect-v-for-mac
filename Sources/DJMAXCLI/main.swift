@@ -115,21 +115,28 @@ struct DJMAXCLI {
 
     private static func runLaunch(steamOnly: Bool) {
         let cfg = LauncherPaths.loadConfig()
-        let activity = InputOptimizer.beginLatencyCriticalActivity()
-        let optLogs = WatchdogGuard.applySessionOptimizations(config: cfg)
-        optLogs.forEach { print($0) }
+        var activity: NSObjectProtocol?
+        if !steamOnly {
+            activity = InputOptimizer.beginLatencyCriticalActivity()
+            let optLogs = WatchdogGuard.applySessionOptimizations(config: cfg)
+            optLogs.forEach { print($0) }
+        }
 
         do {
             let proc = try BottleManager.launchDJMAX(config: cfg, launchSteamOnly: steamOnly)
-            print("[Launch] 실행됨 (PID \(proc.processIdentifier)). 종료 시 macOS 설정을 자동 원상복구합니다...")
+            print("[Launch] 실행됨 (PID \(proc.processIdentifier))...")
             proc.waitUntilExit()
         } catch {
             print("오류: \(error.localizedDescription)")
         }
 
-        let restoreLogs = WatchdogGuard.recoverIfNeeded()
-        restoreLogs.forEach { print($0) }
-        InputOptimizer.endLatencyCriticalActivity(activity)
+        if !steamOnly {
+            let restoreLogs = WatchdogGuard.recoverIfNeeded()
+            restoreLogs.forEach { print($0) }
+            if let activity {
+                InputOptimizer.endLatencyCriticalActivity(activity)
+            }
+        }
     }
 
     private static func printUsage() {
