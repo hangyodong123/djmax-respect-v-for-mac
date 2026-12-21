@@ -1,5 +1,59 @@
 import Foundation
 
+/// Top-level one-click play modes presented on the simplified main screen.
+public enum PlayMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case autoOptimal = "auto_optimal"
+    case extremeJudgment = "extreme_judgment"
+    case ecoBattery = "eco_battery"
+    case custom = "custom"
+
+    public var id: String { rawValue }
+
+    /// Only the 3 primary cards are shown on the simple main screen.
+    public static var primaryModes: [PlayMode] {
+        [.autoOptimal, .extremeJudgment, .ecoBattery]
+    }
+
+    public var title: String {
+        switch self {
+        case .autoOptimal:
+            return "자동 최적 모드 (권장)"
+        case .extremeJudgment:
+            return "극한 판정 모드"
+        case .ecoBattery:
+            return "저발열 · 배터리 모드"
+        case .custom:
+            return "사용자 지정 (고급)"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .autoOptimal:
+            return "sparkles"
+        case .extremeJudgment:
+            return "bolt.horizontal.circle.fill"
+        case .ecoBattery:
+            return "leaf.circle.fill"
+        case .custom:
+            return "slider.horizontal.3"
+        }
+    }
+
+    public var descriptionText: String {
+        switch self {
+        case .autoOptimal:
+            return "감지된 맥북 칩셋과 모니터 주사율에 맞춰 사운드 끊김과 발열 없이 가장 쾌적한 저지연 값을 자동 세팅합니다."
+        case .extremeJudgment:
+            return "오디오 버퍼를 하드웨어 한계치(32~64 샘플)까지 조이고 최대 주사율 직결로 키·싱크 반응성을 극대화합니다."
+        case .ecoBattery:
+            return "60Hz 정밀 고정과 하드웨어 영상 가속으로 맥북 발열·팬 소음·배터리 소모를 최소화합니다."
+        case .custom:
+            return "고급 설정에서 세부 버퍼·주사율·토글을 직접 조합한 상태입니다."
+        }
+    }
+}
+
 /// Audio output backend strategy (incorporating the Arca.live ASIO low-latency guide natively on macOS).
 public enum AudioBackendMode: String, CaseIterable, Codable, Sendable, Identifiable {
     case macCoreASIO = "mac_core_asio"
@@ -90,6 +144,7 @@ public enum EngineTrack: String, CaseIterable, Codable, Sendable, Identifiable {
 
 /// Complete user configuration persisted at ~/Library/Application Support/DJMAXMac/config.json.
 public struct LauncherConfig: Codable, Sendable, Equatable {
+    public var playMode: PlayMode
     public var bottleRootPath: String
     public var steamLibraryPath: String
     public var audioBackend: AudioBackendMode
@@ -105,6 +160,7 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
     public var lightweightSteamMode: Bool
 
     public init(
+        playMode: PlayMode = .autoOptimal,
         bottleRootPath: String = LauncherPaths.defaultBottleURL.path,
         steamLibraryPath: String = LauncherPaths.defaultSteamLibraryURL.path,
         audioBackend: AudioBackendMode = .macCoreASIO,
@@ -119,6 +175,7 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
         hardwareBGADecoding: Bool = true,
         lightweightSteamMode: Bool = true
     ) {
+        self.playMode = playMode
         self.bottleRootPath = bottleRootPath
         self.steamLibraryPath = steamLibraryPath
         self.audioBackend = audioBackend
@@ -132,6 +189,47 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
         self.borderlessWindowed = borderlessWindowed
         self.hardwareBGADecoding = hardwareBGADecoding
         self.lightweightSteamMode = lightweightSteamMode
+    }
+
+    /// Automatically configures every underlying audio, display, input, and thermal parameter
+    /// for the chosen one-click `PlayMode` and detected Mac `HardwareProfile`.
+    public mutating func applyPlayMode(_ mode: PlayMode, hardware: HardwareProfile) {
+        self.playMode = mode
+        switch mode {
+        case .autoOptimal:
+            self.audioBackend = .macCoreASIO
+            // Pro/Max/Ultra Macs handle 64 samples effortlessly; base fanless Air models default to 128 samples for crackle-free safety
+            self.latencyPreset = (hardware.isProOrHigherChip && !hardware.isLowPowerMode) ? .ultraLow : .balanced
+            self.targetRefreshRate = hardware.isLowPowerMode ? 60 : hardware.recommendedRefreshRate
+            self.forceSDR = true
+            self.lockSampleRate48k = true
+            self.lockASCIIInputSource = true
+            self.borderlessWindowed = true
+            self.hardwareBGADecoding = true
+            self.lightweightSteamMode = true
+        case .extremeJudgment:
+            self.audioBackend = .macCoreASIO
+            self.latencyPreset = hardware.isProOrHigherChip ? .extreme32 : .ultraLow
+            self.targetRefreshRate = hardware.recommendedRefreshRate
+            self.forceSDR = true
+            self.lockSampleRate48k = true
+            self.lockASCIIInputSource = true
+            self.borderlessWindowed = true
+            self.hardwareBGADecoding = true
+            self.lightweightSteamMode = true
+        case .ecoBattery:
+            self.audioBackend = .macCoreASIO
+            self.latencyPreset = .balanced
+            self.targetRefreshRate = 60
+            self.forceSDR = true
+            self.lockSampleRate48k = true
+            self.lockASCIIInputSource = true
+            self.borderlessWindowed = true
+            self.hardwareBGADecoding = true
+            self.lightweightSteamMode = true
+        case .custom:
+            break
+        }
     }
 
     /// Generates the real `DXMT_CONFIG` string understood by 3Shain/dxmt (plus custom patched keys).

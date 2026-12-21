@@ -36,6 +36,10 @@ struct DJMAXCLI {
         print("  DJMAX-Mac Low-Latency Environment Doctor")
         print("====================================================")
 
+        let hw = HardwareDetector.detectHeadless()
+        print("\n[0] 자동 감지된 맥 하드웨어")
+        print("  • 시스템 요약        : \(hw.summaryText)")
+
         let engine = EngineManager.inspectStatus()
         print("\n[1] 구동 엔진 상태")
         print("  • Rosetta 2          : \(engine.rosettaInstalled ? "설치됨 (OK)" : "미설치")")

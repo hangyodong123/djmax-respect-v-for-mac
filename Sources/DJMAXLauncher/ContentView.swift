@@ -4,19 +4,43 @@ import DJMAXCore
 
 @MainActor
 final class LauncherViewModel: ObservableObject {
+    @Published var hardware: HardwareProfile
     @Published var config: LauncherConfig
     @Published var engineStatus: EngineStatus?
     @Published var audioTelemetry: AudioDeviceTelemetry?
-    @Published var volumes: [StorageVolumeInfo] = []
+    @Published var isSteamInstalled: Bool = false
     @Published var isBusy: Bool = false
     @Published var isGameRunning: Bool = false
+    @Published var showAdvancedSettings: Bool = false
     @Published var consoleLogs: [String] = []
     private var activeActivityToken: NSObjectProtocol?
 
     init() {
-        self.config = LauncherPaths.loadConfig()
-        appendLog("DJMAX Mac Launcher 준비 완료. 시스템 상태를 점검합니다...")
+        let detected = HardwareDetector.detectCurrentMac()
+        self.hardware = detected
+
+        let hasSavedConfig = FileManager.default.fileExists(atPath: LauncherPaths.configFileURL.path)
+        var loaded = LauncherPaths.loadConfig()
+        if !hasSavedConfig || loaded.playMode != .custom {
+            loaded.applyPlayMode(loaded.playMode, hardware: detected)
+        }
+        self.config = loaded
+        try? LauncherPaths.saveConfig(loaded)
+
+        appendLog("하드웨어 자동 감지 완료: \(detected.summaryText)")
         refreshTelemetry()
+    }
+
+    func selectPlayMode(_ mode: PlayMode) {
+        hardware = HardwareDetector.detectCurrentMac()
+        config.applyPlayMode(mode, hardware: hardware)
+        saveConfig()
+        appendLog("[\(mode.title)] 적용 -> 버퍼 \(config.latencyPreset.audioPeriodFrames) Samples, 주사율 \(config.targetRefreshRate)Hz, \(config.audioBackend == .macCoreASIO ? "MacCoreASIO" : "WASAPI")")
+    }
+
+    func markCustomAndSave() {
+        config.playMode = .custom
+        saveConfig()
     }
 
     func saveConfig() {
@@ -28,8 +52,11 @@ final class LauncherViewModel: ObservableObject {
     }
 
     func refreshTelemetry() {
+        hardware = HardwareDetector.detectCurrentMac()
         audioTelemetry = try? AudioOptimizer.probeDefaultOutputDevice()
-        volumes = BottleManager.detectStorageVolumes()
+        let steamExe = BottleManager.steamExecutableURL(bottleRootPath: config.bottleRootPath)
+        isSteamInstalled = FileManager.default.fileExists(atPath: steamExe.path)
+
         Task.detached {
             let status = EngineManager.inspectStatus()
             await MainActor.run {
@@ -61,19 +88,43 @@ final class LauncherViewModel: ObservableObject {
         appendLog("[Storage] 기본 내장 Bottle 경로로 되돌렸습니다.")
     }
 
-    func initializeBottle() {
+    /// One-click initial setup: ensures Bottle is provisioned and installs Steam if missing.
+    func setupBottleAndSteam() {
         guard !isBusy else { return }
         saveConfig()
         isBusy = true
         let snapshot = config
-        appendLog("전용 Bottle 프로비저닝 및 DXMT · ASIO · 창모드 레지스트리 주입 시작...")
+        appendLog("전용 Bottle 최적화 세팅 및 정품 Steam 설치 시작...")
+
+        Task {
+            do {
+                let bottleLogs = try await Task.detached {
+                    try BottleManager.provisionBottle(config: snapshot)
+                }.value
+                bottleLogs.forEach { appendLog($0) }
+
+                let steamLogs = try await BottleManager.downloadAndInstallSteam(config: snapshot)
+                steamLogs.forEach { appendLog($0) }
+            } catch {
+                appendLog("[오류] \(error.localizedDescription)")
+            }
+            isBusy = false
+            refreshTelemetry()
+        }
+    }
+
+    func initializeBottleOnly() {
+        guard !isBusy else { return }
+        saveConfig()
+        isBusy = true
+        let snapshot = config
+        appendLog("Bottle 최적화 레지스트리 및 DXMT 설정 재적용 중...")
 
         Task.detached {
             do {
                 let logs = try BottleManager.provisionBottle(config: snapshot)
                 await MainActor.run {
                     logs.forEach { self.appendLog($0) }
-                    self.appendLog("Bottle 준비 완료! (Wi-Fi 환경에서 'Steam 설치' 후 디제이맥스를 다운로드하세요)")
                     self.isBusy = false
                     self.refreshTelemetry()
                 }
@@ -83,25 +134,6 @@ final class LauncherViewModel: ObservableObject {
                     self.isBusy = false
                 }
             }
-        }
-    }
-
-    func installSteam() {
-        guard !isBusy else { return }
-        saveConfig()
-        isBusy = true
-        let snapshot = config
-        appendLog("정품 Windows Steam 클라이언트 다운로드 및 설치 시작...")
-
-        Task {
-            do {
-                let logs = try await BottleManager.downloadAndInstallSteam(config: snapshot)
-                logs.forEach { appendLog($0) }
-            } catch {
-                appendLog("[오류] \(error.localizedDescription)")
-            }
-            isBusy = false
-            refreshTelemetry()
         }
     }
 
@@ -118,7 +150,7 @@ final class LauncherViewModel: ObservableObject {
         activeActivityToken = InputOptimizer.beginLatencyCriticalActivity()
         do {
             let proc = try BottleManager.launchDJMAX(config: snapshot, launchSteamOnly: steamOnly)
-            appendLog(steamOnly ? "[Steam] 경량 모드로 Steam 실행됨 (PID \(proc.processIdentifier))" : "[DJMAX] 저지연 모드로 DJMAX RESPECT V 실행됨 (PID \(proc.processIdentifier))")
+            appendLog(steamOnly ? "[Steam] Steam 클라이언트 실행됨 (PID \(proc.processIdentifier))" : "[DJMAX] 저지연 부스터 적용 및 DJMAX RESPECT V 실행됨 (PID \(proc.processIdentifier))")
 
             proc.terminationHandler = { [weak self] _ in
                 Task { @MainActor [weak self] in
@@ -131,7 +163,7 @@ final class LauncherViewModel: ObservableObject {
                     }
                     self.isGameRunning = false
                     self.refreshTelemetry()
-                    self.appendLog("[세션 종료] 모든 macOS 오디오·입력기 설정이 안전하게 원복되었습니다.")
+                    self.appendLog("[세션 종료] macOS 오디오·키보드 입력기 설정이 원래대로 복구되었습니다.")
                 }
             }
         } catch {
@@ -145,6 +177,15 @@ final class LauncherViewModel: ObservableObject {
             isGameRunning = false
             refreshTelemetry()
         }
+    }
+
+    func previewSpecForMode(_ mode: PlayMode) -> String {
+        var preview = config
+        preview.applyPlayMode(mode, hardware: hardware)
+        let frames = preview.latencyPreset.audioPeriodFrames
+        let ms = String(format: "%.2fms", (Double(frames) / 48_000.0) * 1000.0)
+        let hz = preview.targetRefreshRate > 0 ? "\(preview.targetRefreshRate)Hz" : "무제한"
+        return "\(frames) Samples (\(ms)) · \(hz) 직결"
     }
 
     private func appendLog(_ message: String) {
@@ -163,22 +204,21 @@ struct ContentView: View {
             Divider()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    telemetryBanner
-                    HStack(alignment: .top, spacing: 16) {
-                        audioAndASIOCard
-                        displayAndThermalCard
-                    }
-                    storageCard
-                    consoleCard
+                VStack(alignment: .leading, spacing: 20) {
+                    detectedHardwareBanner
+                    modeSelectionSection
+                    quickSetupOrReadyCard
+                    advancedSettingsDisclosure
                 }
-                .padding(20)
+                .padding(24)
             }
 
             Divider()
-            bottomActionBar
+            primaryLaunchBar
         }
     }
+
+    // MARK: - Header
 
     private var headerBar: some View {
         HStack {
@@ -186,14 +226,14 @@ struct ContentView: View {
                 HStack(spacing: 8) {
                     Text("DJMAX Mac Launcher")
                         .font(.title2.bold())
-                    Text("Open-Source Rhythm Engine")
+                    Text("Apple Silicon Dedicated")
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(Color.accentColor.opacity(0.15))
                         .clipShape(Capsule())
                 }
-                Text("Apple Silicon 전용 초저지연(MacCoreASIO + DXMT 120Hz) 및 저발열 최적화 구동기")
+                Text("맥북 사양과 주사율을 자동 감지하여 디제이맥스 최적의 싱크·입력 환경을 구성합니다")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -201,46 +241,51 @@ struct ContentView: View {
             Button {
                 vm.refreshTelemetry()
             } label: {
-                Label("상태 새로고침", systemImage: "arrow.clockwise")
+                Label("새로고침", systemImage: "arrow.clockwise")
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 24)
         .padding(.vertical, 14)
     }
 
-    private var telemetryBanner: some View {
-        HStack(spacing: 14) {
-            statusPill(
-                title: "구동 엔진",
-                value: vm.engineStatus?.baselineWineVersion ?? "점검 중...",
-                ok: vm.engineStatus?.baselineWineAvailable == true
+    // MARK: - Detected Hardware Summary
+
+    private var detectedHardwareBanner: some View {
+        HStack(spacing: 12) {
+            infoChip(
+                icon: "cpu.fill",
+                title: "감지된 맥 하드웨어",
+                value: "\(vm.hardware.chipName) · \(vm.hardware.memoryGB)GB",
+                ok: true
             )
-            statusPill(
-                title: "Metal 그래픽 (DXMT)",
-                value: vm.engineStatus?.dxmtVersion ?? (vm.engineStatus?.dxmtAvailable == true ? "활성" : "대기 중"),
-                ok: vm.engineStatus?.dxmtAvailable == true
+            infoChip(
+                icon: "display",
+                title: "모니터 주사율",
+                value: "\(vm.hardware.displayName) (\(vm.hardware.displayMaxRefreshHz)Hz)",
+                ok: true
             )
             if let audio = vm.audioTelemetry {
-                statusPill(
-                    title: "CoreAudio 하드웨어 지연",
-                    value: String(format: "%.2f ms (%dHz / %df)", audio.totalEstimatedLatencyMs, Int(audio.sampleRateHz), audio.bufferFrameSize),
+                infoChip(
+                    icon: audio.isBluetooth ? "earbuds" : "waveform",
+                    title: "오디오 출력 (\(Int(audio.sampleRateHz / 1000))kHz)",
+                    value: audio.isBluetooth ? "\(audio.deviceName) (블루투스 지연 주의)" : "\(audio.deviceName) (\(String(format: "%.1fms", audio.totalEstimatedLatencyMs)))",
                     ok: !audio.isBluetooth
                 )
             }
         }
     }
 
-    private func statusPill(title: String, value: String, ok: Bool) -> some View {
+    private func infoChip(icon: String, title: String, value: String, ok: Bool) -> some View {
         HStack(spacing: 10) {
-            Circle()
-                .fill(ok ? Color.green : Color.orange)
-                .frame(width: 10, height: 10)
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(ok ? Color.accentColor : Color.orange)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Text(value)
-                    .font(.callout.monospacedDigit().weight(.semibold))
+                    .font(.callout.weight(.semibold))
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -251,166 +296,269 @@ struct ContentView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
-    private var audioAndASIOCard: some View {
-        GroupBox("1. 사운드 & ASIO 초저지연 세팅") {
-            VStack(alignment: .leading, spacing: 12) {
-                Picker("오디오 백엔드", selection: $vm.config.audioBackend) {
-                    ForEach(AudioBackendMode.allCases) { mode in
-                        Text(mode.displayName).tag(mode)
-                    }
-                }
-                .onChange(of: vm.config.audioBackend) { _, _ in vm.saveConfig() }
+    // MARK: - 3 One-Click Mode Cards
 
-                Picker("버퍼 크기 (Samples)", selection: $vm.config.latencyPreset) {
-                    ForEach(LatencyPreset.allCases) { preset in
-                        Text(preset.displayName).tag(preset)
-                    }
-                }
-                .onChange(of: vm.config.latencyPreset) { _, _ in vm.saveConfig() }
-
-                Text(vm.config.latencyPreset.subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                Toggle("48,000 Hz 원음 샘플레이트 잠금 (리샘플링 지연 0ms)", isOn: $vm.config.lockSampleRate48k)
-                    .onChange(of: vm.config.lockSampleRate48k) { _, _ in vm.saveConfig() }
-
-                if let audio = vm.audioTelemetry, audio.isBluetooth {
-                    Text("⚠️ 블루투스 오디오가 감지되었습니다. 리듬게임 싱크를 위해 내장 스피커 또는 유선 이어폰/DAC 연결을 권장합니다.")
-                        .font(.caption)
+    private var modeSelectionSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("플레이 모드 선택")
+                    .font(.headline)
+                if vm.config.playMode == .custom {
+                    Text("현재: 사용자 지정 (고급 설정 수동 조작됨)")
+                        .font(.caption.weight(.medium))
                         .foregroundStyle(.orange)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.14))
+                        .clipShape(Capsule())
                 }
             }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 14) {
+                ForEach(PlayMode.primaryModes) { mode in
+                    modeCard(mode)
+                }
+            }
         }
     }
 
-    private var displayAndThermalCard: some View {
-        GroupBox("2. 키보드 · 화면 지연 & 발열 억제") {
-            VStack(alignment: .leading, spacing: 10) {
-                Picker("주사율 페이싱 (DXMT)", selection: $vm.config.targetRefreshRate) {
-                    Text("120 Hz (MacBook ProMotion 저큐 직결 · 권장)").tag(120)
-                    Text("144 Hz (고주사율 외장 모니터)").tag(144)
-                    Text("60 Hz (저발열 / 배터리 절약)").tag(60)
-                    Text("제한 없음 (비권장 · 발열 증가)").tag(0)
-                }
-                .onChange(of: vm.config.targetRefreshRate) { _, _ in vm.saveConfig() }
-
-                Toggle("영문(ABC) 입력기 고정 & 키 길게 누르기 지연 차단", isOn: $vm.config.lockASCIIInputSource)
-                    .onChange(of: vm.config.lockASCIIInputSource) { _, _ in vm.saveConfig() }
-
-                Toggle("XDR/HDR 합성 우회 (dxgi.forceSDR · 1프레임 단축)", isOn: $vm.config.forceSDR)
-                    .onChange(of: vm.config.forceSDR) { _, _ in vm.saveConfig() }
-
-                Toggle("테두리 없는 창모드 고정 (화이트스크린 방지)", isOn: $vm.config.borderlessWindowed)
-                    .onChange(of: vm.config.borderlessWindowed) { _, _ in vm.saveConfig() }
-
-                Toggle("BGA 하드웨어 가속 (Apple VideoToolbox <1W 저발열)", isOn: $vm.config.hardwareBGADecoding)
-                    .onChange(of: vm.config.hardwareBGADecoding) { _, _ in vm.saveConfig() }
-
-                Toggle("Steam 백그라운드 크로미움 경량화 (램/발열 절약)", isOn: $vm.config.lightweightSteamMode)
-                    .onChange(of: vm.config.lightweightSteamMode) { _, _ in vm.saveConfig() }
-
-                Toggle("Metal Performance HUD 표시 (FPS / 프레임 간격 실측)", isOn: $vm.config.showMetalHUD)
-                    .onChange(of: vm.config.showMetalHUD) { _, _ in vm.saveConfig() }
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var storageCard: some View {
-        GroupBox("3. 게임 설치 경로 (내장 / 외장 SSD 지원 · 권장 여유 공간 120 GiB)") {
+    private func modeCard(_ mode: PlayMode) -> some View {
+        let isSelected = vm.config.playMode == mode
+        return Button {
+            vm.selectPlayMode(mode)
+        } label: {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("현재 지정된 Steam 게임 라이브러리 경로:")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(vm.config.steamLibraryPath)
-                            .font(.callout.monospaced())
-                            .textSelection(.enabled)
-                    }
+                    Image(systemName: mode.iconName)
+                        .font(.title2)
+                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                     Spacer()
-                    Button("외장 SSD / 다른 폴더 선택...") {
-                        vm.chooseExternalLibraryFolder()
-                    }
-                    Button("내장 기본값") {
-                        vm.resetToInternalLibraryFolder()
-                    }
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(isSelected ? Color.accentColor : .secondary.opacity(0.4))
                 }
 
-                let availGiB = BottleManager.queryAvailableGiB(at: vm.config.steamLibraryPath)
-                HStack(spacing: 8) {
-                    Image(systemName: availGiB >= 115 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(availGiB >= 115 ? .green : .orange)
-                    Text(String(format: "선택된 볼륨 여유 공간: %.1f GiB %@",
-                                availGiB,
-                                availGiB >= 115 ? "(디제이맥스 설치 가능)" : "(디제이맥스 본편 ~80GB + 패치 여유분 120GB 대비 부족 — 외장 SSD 선택 또는 용량 정리 필요)"))
-                        .font(.caption)
-                }
+                Text(mode.title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+
+                Text(mode.descriptionText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                Spacer(minLength: 4)
+
+                Text(vm.previewSpecForMode(mode))
+                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(isSelected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
             }
-            .padding(8)
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 165, alignment: .topLeading)
+            .background(Color(nsColor: .controlBackgroundColor))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12)
+                    .stroke(isSelected ? Color.accentColor : Color.secondary.opacity(0.2), lineWidth: isSelected ? 2 : 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 12))
         }
+        .buttonStyle(.plain)
     }
 
-    private var consoleCard: some View {
-        GroupBox("실행 및 진단 로그") {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(vm.consoleLogs.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(.caption, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(8)
-            }
-            .frame(height: 120)
-            .background(Color(nsColor: .textBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 6))
-        }
-    }
+    // MARK: - Storage & Initial Steam Readiness Card
 
-    private var bottomActionBar: some View {
-        HStack(spacing: 12) {
-            Picker("엔진 트랙", selection: $vm.config.engineTrack) {
-                ForEach(EngineTrack.allCases) { track in
-                    Text(track.displayName).tag(track)
-                }
+    private var quickSetupOrReadyCard: some View {
+        let availGiB = BottleManager.queryAvailableGiB(at: vm.config.steamLibraryPath)
+        return HStack(spacing: 14) {
+            Image(systemName: vm.isSteamInstalled ? "checkmark.seal.fill" : "arrow.down.circle.fill")
+                .font(.title2)
+                .foregroundStyle(vm.isSteamInstalled ? .green : .accentColor)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(vm.isSteamInstalled ? "정품 Steam 연동 준비 완료" : "최초 1회: Steam 설치 및 게임 저장 위치 확인")
+                    .font(.subheadline.weight(.semibold))
+                Text(String(format: "게임 저장 위치 여유 공간: %.1f GiB (%@)",
+                            availGiB,
+                            vm.config.steamLibraryPath == LauncherPaths.defaultSteamLibraryURL.path ? "내장 기본 경로" : vm.config.steamLibraryPath))
+                    .font(.caption)
+                    .foregroundStyle(availGiB >= 115 ? Color.secondary : Color.orange)
             }
-            .frame(width: 310)
-            .onChange(of: vm.config.engineTrack) { _, _ in vm.saveConfig() }
 
             Spacer()
 
-            Button("1. Bottle 초기화 / 최적화 주입") {
-                vm.initializeBottle()
+            Button("저장 폴더 변경 (외장 SSD)...") {
+                vm.chooseExternalLibraryFolder()
             }
-            .disabled(vm.isBusy || vm.isGameRunning)
 
-            Button("2. Steam 설치 (Wi-Fi)") {
-                vm.installSteam()
+            if !vm.isSteamInstalled {
+                Button("원클릭 Steam 설치") {
+                    vm.setupBottleAndSteam()
+                }
+                .disabled(vm.isBusy)
             }
-            .disabled(vm.isBusy || vm.isGameRunning)
+        }
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
 
-            Button("Steam 열기") {
-                vm.launchGame(steamOnly: true)
+    // MARK: - Collapsible Expert / Debug Section
+
+    private var advancedSettingsDisclosure: some View {
+        DisclosureGroup(isExpanded: $vm.showAdvancedSettings) {
+            VStack(alignment: .leading, spacing: 14) {
+                Divider().padding(.vertical, 4)
+
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("엔진 · 사운드 세부 제어")
+                            .font(.subheadline.bold())
+
+                        Picker("엔진 트랙", selection: $vm.config.engineTrack) {
+                            ForEach(EngineTrack.allCases) { track in
+                                Text(track.displayName).tag(track)
+                            }
+                        }
+                        .onChange(of: vm.config.engineTrack) { _, _ in vm.saveConfig() }
+
+                        Picker("오디오 백엔드", selection: $vm.config.audioBackend) {
+                            ForEach(AudioBackendMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .onChange(of: vm.config.audioBackend) { _, _ in vm.markCustomAndSave() }
+
+                        Picker("세부 버퍼 수치", selection: $vm.config.latencyPreset) {
+                            ForEach(LatencyPreset.allCases) { preset in
+                                Text(preset.displayName).tag(preset)
+                            }
+                        }
+                        .onChange(of: vm.config.latencyPreset) { _, _ in vm.markCustomAndSave() }
+
+                        Toggle("48,000 Hz 원음 샘플레이트 잠금", isOn: $vm.config.lockSampleRate48k)
+                            .onChange(of: vm.config.lockSampleRate48k) { _, _ in vm.markCustomAndSave() }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("키보드 · 렌더링 · 디버그 토글")
+                            .font(.subheadline.bold())
+
+                        Picker("수동 주사율 제한", selection: $vm.config.targetRefreshRate) {
+                            Text("60 Hz").tag(60)
+                            Text("120 Hz (ProMotion)").tag(120)
+                            Text("144 Hz").tag(144)
+                            Text("240 Hz").tag(240)
+                            Text("제한 없음").tag(0)
+                        }
+                        .onChange(of: vm.config.targetRefreshRate) { _, _ in vm.markCustomAndSave() }
+
+                        Toggle("영문(ABC) 입력기 잠금 & 키 길게 누르기 차단 (한글 채팅 시 해제)", isOn: $vm.config.lockASCIIInputSource)
+                            .onChange(of: vm.config.lockASCIIInputSource) { _, _ in vm.markCustomAndSave() }
+
+                        Toggle("XDR/HDR 합성 우회 (dxgi.forceSDR)", isOn: $vm.config.forceSDR)
+                            .onChange(of: vm.config.forceSDR) { _, _ in vm.markCustomAndSave() }
+
+                        Toggle("테두리 없는 창모드 고정 (화이트스크린 방지)", isOn: $vm.config.borderlessWindowed)
+                            .onChange(of: vm.config.borderlessWindowed) { _, _ in vm.markCustomAndSave() }
+
+                        Toggle("Apple VideoToolbox 하드웨어 BGA 가속", isOn: $vm.config.hardwareBGADecoding)
+                            .onChange(of: vm.config.hardwareBGADecoding) { _, _ in vm.markCustomAndSave() }
+
+                        Toggle("Steam 백그라운드 크로미움 경량화", isOn: $vm.config.lightweightSteamMode)
+                            .onChange(of: vm.config.lightweightSteamMode) { _, _ in vm.markCustomAndSave() }
+
+                        Toggle("Metal Performance HUD 오버레이 표시 (FPS/프레임 타임 계측)", isOn: $vm.config.showMetalHUD)
+                            .onChange(of: vm.config.showMetalHUD) { _, _ in vm.saveConfig() }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                HStack {
+                    Button("Bottle 레지스트리 재적용") {
+                        vm.initializeBottleOnly()
+                    }
+                    .disabled(vm.isBusy || vm.isGameRunning)
+
+                    Button("저장 경로 기본값 복원") {
+                        vm.resetToInternalLibraryFolder()
+                    }
+                    .disabled(vm.isBusy || vm.isGameRunning)
+
+                    Spacer()
+                }
+
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        ForEach(Array(vm.consoleLogs.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.system(.caption2, design: .monospaced))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .padding(8)
+                }
+                .frame(height: 110)
+                .background(Color(nsColor: .textBackgroundColor))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .padding(.top, 6)
+        } label: {
+            Label("고급 설정 (전문가 / 디버그용)", systemImage: "gearshape.2")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    // MARK: - Bottom Launch Bar
+
+    private var primaryLaunchBar: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("현재 활성 세팅: \(vm.config.playMode.title)")
+                    .font(.caption.weight(.semibold))
+                Text("오디오 \(vm.config.latencyPreset.audioPeriodFrames) Samples · 화면 \(vm.config.targetRefreshRate > 0 ? "\(vm.config.targetRefreshRate)Hz" : "무제한") · 엔진 \(vm.engineStatus?.baselineWineVersion ?? "준비 중")")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+
+            Button("Steam 열기 (다운로드 / 로그인)") {
+                if vm.isSteamInstalled {
+                    vm.launchGame(steamOnly: true)
+                } else {
+                    vm.setupBottleAndSteam()
+                }
             }
             .disabled(vm.isBusy || vm.isGameRunning)
 
             Button {
-                vm.launchGame(steamOnly: false)
+                if vm.isSteamInstalled {
+                    vm.launchGame(steamOnly: false)
+                } else {
+                    vm.setupBottleAndSteam()
+                }
             } label: {
-                Label(vm.isGameRunning ? "플레이 중 (부스터 활성)" : "DJMAX RESPECT V 실행", systemImage: "play.fill")
-                    .font(.headline)
-                    .padding(.horizontal, 10)
+                Label(
+                    vm.isGameRunning ? "플레이 중 (저지연 부스터 ON)" : (vm.isSteamInstalled ? "DJMAX RESPECT V 실행" : "Steam 설치 및 시작"),
+                    systemImage: "play.fill"
+                )
+                .font(.headline)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.large)
             .disabled(vm.isBusy || vm.isGameRunning)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 24)
         .padding(.vertical, 14)
     }
 }

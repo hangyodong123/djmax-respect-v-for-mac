@@ -268,10 +268,21 @@ public struct BottleManager {
 
         let proc = Process()
         proc.executableURL = wineBin
-        // Suppress background Steam Chromium (steamwebhelper) bloat & animations to save RAM/CPU/thermals
-        var steamArgs = [steamExe.path, "-no-cef-sandbox"]
+        // Pass `-cef-disable-gpu` & `-cef-disable-sandbox` so Steam's Chromium login/library window
+        // never hits Wine+DXMT multi-process GPU black-screen bugs AND consumes 0% GPU during gameplay!
+        var steamArgs = [
+            steamExe.path,
+            "-no-cef-sandbox",
+            "-cef-disable-sandbox",
+            "-cef-disable-gpu",
+            "-cef-disable-gpu-compositing"
+        ]
         if config.lightweightSteamMode {
-            steamArgs.append(contentsOf: ["-nofriendsui", "-nochatui", "-silent"])
+            steamArgs.append(contentsOf: ["-nofriendsui", "-nochatui"])
+            // Only start minimized (`-silent`) when launching DJMAX directly, NEVER when opening Steam UI!
+            if !launchSteamOnly {
+                steamArgs.append("-silent")
+            }
         }
         if !launchSteamOnly {
             steamArgs.append(contentsOf: ["-applaunch", djmaxSteamAppID])
