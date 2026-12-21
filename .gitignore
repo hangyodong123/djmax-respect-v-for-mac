@@ -1,0 +1,13 @@
+.DS_Store
+.build/
+.swiftpm/
+DerivedData/
+dist/
+*.xcuserdata
+*.xcworkspace
+vendor/
+cache/
+bottles/
+*.tar.gz
+*.tar.xz
+*.dmg

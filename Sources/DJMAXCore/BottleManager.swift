@@ -1,0 +1,333 @@
+import Foundation
+
+public struct StorageVolumeInfo: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { path }
+    public let name: String
+    public let path: String
+    public let availableBytes: Int64
+    public let totalBytes: Int64
+    public let isExternal: Bool
+
+    public var availableGiB: Double {
+        Double(availableBytes) / (1024.0 * 1024.0 * 1024.0)
+    }
+
+    public var hasEnoughSpaceForDJMAX: Bool {
+        // DJMAX RESPECT V requires ~80 GB installed + ~40 GB unpack headroom (~120 GB recommended)
+        availableGiB >= 115.0
+    }
+}
+
+public enum BottleManagerError: LocalizedError {
+    case steamInstallerDownloadFailed(String)
+    case steamNotInstalled(String)
+    case wineInitializationFailed(Int32, String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .steamInstallerDownloadFailed(let msg):
+            return "Windows용 Steam 설치 파일 다운로드 실패: \(msg)"
+        case .steamNotInstalled(let path):
+            return "Bottle 내에 Steam.exe가 아직 설치되지 않았습니다 (\(path)). Wi-Fi 연결 후 'Steam 설치'를 먼저 실행해 주세요."
+        case .wineInitializationFailed(let code, let log):
+            return "Wine Bottle 초기화 실패 (코드 \(code)): \(log)"
+        }
+    }
+}
+
+/// Manages the dedicated DJMAX RESPECT V Wine Bottle, Internal/External SSD Steam Library linking,
+/// DJMAX Borderless Windowed & Media Foundation/GStreamer BGA codec presets, and game launching.
+public struct BottleManager {
+    public static let djmaxSteamAppID = "960170"
+
+    /// Lists internal root volume and any mounted external SSDs under `/Volumes` with free space telemetry.
+    public static func detectStorageVolumes() -> [StorageVolumeInfo] {
+        var results: [StorageVolumeInfo] = []
+        let fm = FileManager.default
+        let keys: Set<URLResourceKey> = [
+            .volumeNameKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+            .volumeAvailableCapacityKey,
+            .volumeTotalCapacityKey,
+            .volumeIsInternalKey,
+            .volumeIsReadOnlyKey
+        ]
+
+        let rootURL = URL(fileURLWithPath: "/")
+        if let info = volumeInfo(for: rootURL, keys: keys, forceInternal: true) {
+            results.append(info)
+        }
+
+        if let mounted = fm.mountedVolumeURLs(includingResourceValuesForKeys: Array(keys), options: [.skipHiddenVolumes]) {
+            for volURL in mounted where volURL.path != "/" && volURL.path.hasPrefix("/Volumes/") {
+                if let vals = try? volURL.resourceValues(forKeys: keys),
+                   vals.volumeIsReadOnly == true {
+                    continue
+                }
+                if let info = volumeInfo(for: volURL, keys: keys, forceInternal: false) {
+                    results.append(info)
+                }
+            }
+        }
+        return results
+    }
+
+    public static func queryAvailableGiB(at path: String) -> Double {
+        var candidate = URL(fileURLWithPath: path)
+        while !FileManager.default.fileExists(atPath: candidate.path) && candidate.path != "/" {
+            candidate.deleteLastPathComponent()
+        }
+        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
+        guard let vals = try? candidate.resourceValues(forKeys: keys) else { return 0 }
+        let bytes = vals.volumeAvailableCapacityForImportantUsage
+            ?? vals.volumeAvailableCapacity.map { Int64($0) }
+            ?? 0
+        return Double(bytes) / (1024.0 * 1024.0 * 1024.0)
+    }
+
+    /// Initializes or updates the dedicated DJMAX Wine Bottle:
+    /// 1. Runs `wineboot -u` to build clean prefix structure.
+    /// 2. Injects DXMT Metal DLLs (`winemetal.dll`, `d3d11.dll`, `dxgi.dll`) + `dxmt.conf`.
+    /// 3. Links `steamapps` to an external SSD path if configured (solving 105 GiB internal SSD constraint!).
+    /// 4. Applies DJMAX RESPECT V registry fixes (DLL overrides, Borderless Windowed Unity screen manager flags, Mouse/IME tweaks, GStreamer BGA media overrides).
+    public static func provisionBottle(config: LauncherConfig) throws -> [String] {
+        var logs: [String] = []
+        let bottleURL = URL(fileURLWithPath: config.bottleRootPath, isDirectory: true)
+        try FileManager.default.createDirectory(at: bottleURL, withIntermediateDirectories: true)
+
+        let wineBin = try EngineManager.resolveActiveWineBinary(for: config.engineTrack)
+        let winebootURL = wineBin.deletingLastPathComponent().appendingPathComponent("wineboot")
+        let env = config.buildLaunchEnvironment(winePrefix: bottleURL.path)
+
+        logs.append("[Bottle] Wine Prefix 초기화 실행 중 (\(bottleURL.path))...")
+        if FileManager.default.isExecutableFile(atPath: winebootURL.path) {
+            try runWineProcess(executable: winebootURL, arguments: ["-u"], environment: env)
+        } else {
+            try runWineProcess(executable: wineBin, arguments: ["wineboot", "-u"], environment: env)
+        }
+        logs.append("[Bottle] 기본 Wine Prefix 구조 준비 완료")
+
+        // Inject DXMT DLLs
+        let dxmtLogs = try EngineManager.injectDXMTIntoBottle(bottleURL: bottleURL, track: config.engineTrack)
+        logs.append(contentsOf: dxmtLogs)
+
+        // Write persistent dxmt.conf into bottle root & Steam folder
+        let dxmtConfContent = """
+        # Auto-generated by DJMAX-Mac Launcher
+        dxgi.forceSDR = \(config.forceSDR ? "True" : "False")
+        d3d11.preferredMaxFrameRate = \(config.targetRefreshRate)
+        """
+        let confURL = bottleURL.appendingPathComponent("dxmt.conf")
+        try dxmtConfContent.write(to: confURL, atomically: true, encoding: .utf8)
+        logs.append("[DXMT] dxmt.conf 작성 완료 (forceSDR=\(config.forceSDR), maxFPS=\(config.targetRefreshRate))")
+
+        // Configure Internal or External SSD symlink for Steam `steamapps` (~80GB+ DJMAX data)
+        let linkLog = try configureSteamLibraryStorage(bottleURL: bottleURL, targetSteamLibraryPath: config.steamLibraryPath)
+        logs.append(linkLog)
+
+        // Apply DJMAX RESPECT V specific registry tweaks (Borderless Windowed, DXMT overrides, BGA Media Foundation)
+        let regURL = bottleURL.appendingPathComponent("djmax-optimizations.reg")
+        try buildDJMAXRegistryPreset(config: config).write(to: regURL, atomically: true, encoding: .utf8)
+        try runWineProcess(executable: wineBin, arguments: ["regedit", "/S", regURL.path], environment: env)
+        logs.append("[Registry] 디제이맥스 전용 레지스트리 최적화 적용 완료 (테두리 없는 창모드 · BGA 코덱 · 키 반복 지연 차단)")
+
+        return logs
+    }
+
+    /// Maps `<bottle>/drive_c/Program Files (x86)/Steam/steamapps` to an External SSD folder when selected,
+    /// allowing DJMAX RESPECT V (~80GB) to live completely on an External SSD while keeping Wine boot fast.
+    public static func configureSteamLibraryStorage(bottleURL: URL, targetSteamLibraryPath: String) throws -> String {
+        let fm = FileManager.default
+        let steamDir = bottleURL.appendingPathComponent("drive_c/Program Files (x86)/Steam", isDirectory: true)
+        try fm.createDirectory(at: steamDir, withIntermediateDirectories: true)
+
+        let defaultSteamApps = steamDir.appendingPathComponent("steamapps", isDirectory: true)
+        let standardizedDefault = defaultSteamApps.standardizedFileURL.path
+        let standardizedTarget = URL(fileURLWithPath: targetSteamLibraryPath, isDirectory: true).standardizedFileURL.path
+
+        if standardizedDefault == standardizedTarget {
+            try fm.createDirectory(at: defaultSteamApps, withIntermediateDirectories: true)
+            return "[Storage] 기본 Bottle 내부 Steam 라이브러리 경로 사용 (\(standardizedDefault))"
+        }
+
+        try fm.createDirectory(atPath: standardizedTarget, withIntermediateDirectories: true)
+
+        // If defaultSteamApps is already a symlink, replace it cleanly
+        if let attrs = try? fm.attributesOfItem(atPath: defaultSteamApps.path),
+           attrs[.type] as? FileAttributeType == .typeSymbolicLink {
+            try fm.removeItem(at: defaultSteamApps)
+        } else if fm.fileExists(atPath: defaultSteamApps.path) {
+            // Only remove if empty directory
+            let contents = (try? fm.contentsOfDirectory(atPath: defaultSteamApps.path)) ?? []
+            if contents.isEmpty {
+                try fm.removeItem(at: defaultSteamApps)
+            } else {
+                return "[Storage] 기존 steamapps 폴더에 파일이 있어 심볼릭 링크 전환을 건너뛰었습니다 (\(defaultSteamApps.path))"
+            }
+        }
+
+        try fm.createSymbolicLink(atPath: defaultSteamApps.path, withDestinationPath: standardizedTarget)
+        return "[Storage] 대용량 게임 데이터(steamapps) 외부 경로 연결 완료 -> \(standardizedTarget)"
+    }
+
+    /// Generates Windows Registry `.reg` preset tailored specifically for DJMAX RESPECT V (Unity D3D11 + Media Foundation BGAs).
+    public static func buildDJMAXRegistryPreset(config: LauncherConfig) -> String {
+        // Unity Screenmanager Fullscreen mode: 1 = Exclusive Fullscreen (causes white screen on Wine/macOS), 3 = Windowed, 2/1 borderless:
+        // In Unity 2019+/2021+, `Screenmanager Fullscreen mode_h3630240806` = dword:00000001 (FullScreenWindow / Borderless Windowed!)
+        // whereas 0 = Exclusive FullScreen (triggers macOS mode-switch white screen!).
+        let fullscreenModeHex = config.borderlessWindowed ? "00000001" : "00000003"
+        return """
+        Windows Registry Editor Version 5.00
+
+        [HKEY_CURRENT_USER\\Software\\Wine\\DllOverrides]
+        "d3d11"="native,builtin"
+        "dxgi"="native,builtin"
+        "winemetal"="builtin,native"
+        "winegstreamer"="builtin"
+        "mfplat"="builtin,native"
+        "mfreadwrite"="builtin,native"
+        "winemenubuilder.exe"=""
+
+        [HKEY_CURRENT_USER\\Software\\Wine\\Mac Driver]
+        "RetinaMode"="n"
+        "UsePreciseScrolling"="y"
+        "CaptureDisplaysForFullscreen"="n"
+
+        [HKEY_CURRENT_USER\\Control Panel\\Keyboard]
+        "KeyboardDelay"="0"
+        "KeyboardSpeed"="31"
+
+        [HKEY_CURRENT_USER\\Software\\NEOWIZ\\DJMAX RESPECT V]
+        "Screenmanager Fullscreen mode_h3630240806"=dword:\(fullscreenModeHex)
+
+        [HKEY_LOCAL_MACHINE\\Software\\ASIO\\DJMAX Mac CoreASIO]
+        "CLSID"="{A7D4E910-44C2-4B9E-9A15-D1AC04EA5100}"
+        "Description"="DJMAX Mac CoreASIO (Direct CoreAudio Low-Latency)"
+
+        [HKEY_CLASSES_ROOT\\CLSID\\{A7D4E910-44C2-4B9E-9A15-D1AC04EA5100}]
+        @="DJMAX Mac CoreASIO"
+
+        [HKEY_CLASSES_ROOT\\CLSID\\{A7D4E910-44C2-4B9E-9A15-D1AC04EA5100}\\InprocServer32]
+        @="C:\\\\windows\\\\system32\\\\maccoreasio.dll"
+        "ThreadingModel"="Both"
+        """
+    }
+
+    public static func steamExecutableURL(bottleRootPath: String) -> URL {
+        URL(fileURLWithPath: bottleRootPath, isDirectory: true)
+            .appendingPathComponent("drive_c/Program Files (x86)/Steam/steam.exe")
+    }
+
+    /// Downloads official Windows `SteamSetup.exe` (~2.3 MB) and installs it into the DJMAX Bottle (intended for Wi-Fi).
+    public static func downloadAndInstallSteam(config: LauncherConfig) async throws -> [String] {
+        var logs: [String] = []
+        let bottleURL = URL(fileURLWithPath: config.bottleRootPath, isDirectory: true)
+        try FileManager.default.createDirectory(at: bottleURL, withIntermediateDirectories: true)
+
+        let installerURL = bottleURL.appendingPathComponent("SteamSetup.exe")
+        let downloadSource = URL(string: "https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe")!
+
+        logs.append("[Steam] 공식 SteamSetup.exe 다운로드 중...")
+        let (tempURL, response) = try await URLSession.shared.download(from: downloadSource)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw BottleManagerError.steamInstallerDownloadFailed("HTTP \(http.statusCode)")
+        }
+        try? FileManager.default.removeItem(at: installerURL)
+        try FileManager.default.moveItem(at: tempURL, to: installerURL)
+
+        let wineBin = try EngineManager.resolveActiveWineBinary(for: config.engineTrack)
+        let env = config.buildLaunchEnvironment(winePrefix: bottleURL.path)
+        logs.append("[Steam] 조용한 설치(/S) 실행 중...")
+        try runWineProcess(executable: wineBin, arguments: [installerURL.path, "/S"], environment: env)
+        logs.append("[Steam] Steam 기본 클라이언트 설치 완료! 이제 런처에서 디제이맥스를 설치·실행할 수 있습니다.")
+        return logs
+    }
+
+    /// Launches DJMAX RESPECT V (`AppID 960170`) via Steam with macOS host audio/input boosters & Watchdog protection.
+    @discardableResult
+    public static func launchDJMAX(config: LauncherConfig, launchSteamOnly: Bool = false) throws -> Process {
+        let steamExe = steamExecutableURL(bottleRootPath: config.bottleRootPath)
+        guard FileManager.default.fileExists(atPath: steamExe.path) else {
+            throw BottleManagerError.steamNotInstalled(steamExe.path)
+        }
+
+        let wineBin = try EngineManager.resolveActiveWineBinary(for: config.engineTrack)
+        let env = config.buildLaunchEnvironment(winePrefix: config.bottleRootPath)
+
+        // Copy dxmt.conf next to steam.exe and DJMAX folder if present
+        let dxmtConfSrc = URL(fileURLWithPath: config.bottleRootPath).appendingPathComponent("dxmt.conf")
+        if FileManager.default.fileExists(atPath: dxmtConfSrc.path) {
+            let djmaxDir = URL(fileURLWithPath: config.steamLibraryPath)
+                .appendingPathComponent("common/DJMAX RESPECT V", isDirectory: true)
+            if FileManager.default.fileExists(atPath: djmaxDir.path) {
+                let dst = djmaxDir.appendingPathComponent("dxmt.conf")
+                try? FileManager.default.removeItem(at: dst)
+                try? FileManager.default.copyItem(at: dxmtConfSrc, to: dst)
+            }
+        }
+
+        let proc = Process()
+        proc.executableURL = wineBin
+        // Suppress background Steam Chromium (steamwebhelper) bloat & animations to save RAM/CPU/thermals
+        var steamArgs = [steamExe.path, "-no-cef-sandbox"]
+        if config.lightweightSteamMode {
+            steamArgs.append(contentsOf: ["-nofriendsui", "-nochatui", "-silent"])
+        }
+        if !launchSteamOnly {
+            steamArgs.append(contentsOf: ["-applaunch", djmaxSteamAppID])
+        }
+        proc.arguments = steamArgs
+
+        var mergedEnv = ProcessInfo.processInfo.environment
+        for (k, v) in env {
+            mergedEnv[k] = v
+        }
+        proc.environment = mergedEnv
+        proc.qualityOfService = .userInteractive
+        try proc.run()
+        return proc
+    }
+
+    // MARK: - Internal Helpers
+
+    private static func runWineProcess(executable: URL, arguments: [String], environment: [String: String]) throws {
+        let proc = Process()
+        proc.executableURL = executable
+        proc.arguments = arguments
+
+        var mergedEnv = ProcessInfo.processInfo.environment
+        for (k, v) in environment {
+            mergedEnv[k] = v
+        }
+        proc.environment = mergedEnv
+
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+
+        try proc.run()
+        proc.waitUntilExit()
+        if proc.terminationStatus != 0 {
+            let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            throw BottleManagerError.wineInitializationFailed(proc.terminationStatus, out)
+        }
+    }
+
+    private static func volumeInfo(for url: URL, keys: Set<URLResourceKey>, forceInternal: Bool) -> StorageVolumeInfo? {
+        guard let vals = try? url.resourceValues(forKeys: keys) else { return nil }
+        let avail = vals.volumeAvailableCapacityForImportantUsage
+            ?? vals.volumeAvailableCapacity.map { Int64($0) }
+            ?? 0
+        let total = vals.volumeTotalCapacity.map { Int64($0) } ?? 0
+        let isInternal = forceInternal ? true : (vals.volumeIsInternal ?? false)
+        let rawName = vals.volumeName ?? url.lastPathComponent
+        let displayName = url.path == "/" ? "\(rawName) (내장 SSD)" : "\(rawName) (외장 볼륨)"
+        return StorageVolumeInfo(
+            name: displayName,
+            path: url.path,
+            availableBytes: avail,
+            totalBytes: total,
+            isExternal: !isInternal
+        )
+    }
+}
