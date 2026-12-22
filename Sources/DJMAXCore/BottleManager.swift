@@ -300,8 +300,6 @@ public struct BottleManager {
         """
         let bottleURL = URL(fileURLWithPath: config.bottleRootPath, isDirectory: true)
         EngineManager.ensureBottleSystem32DXMT(bottleURL: bottleURL, wineBin: wineBin)
-        let shaderCacheURL = bottleURL.appendingPathComponent("dxmt-shader-cache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: shaderCacheURL, withIntermediateDirectories: true)
         let dxmtConfBottle = bottleURL.appendingPathComponent("dxmt.conf")
         try? dxmtConfContent.write(to: dxmtConfBottle, atomically: true, encoding: .utf8)
 
@@ -323,8 +321,7 @@ public struct BottleManager {
             hardwareBGADecoding: config.hardwareBGADecoding,
             targetRefreshRate: config.targetRefreshRate,
             forceSDR: config.forceSDR,
-            dllOverrides: env["WINEDLLOVERRIDES"] ?? "",
-            shaderCachePath: env["DXMT_SHADER_CACHE_PATH"] ?? ""
+            dllOverrides: env["WINEDLLOVERRIDES"] ?? ""
         )
         if (isProcessRunning(matching: "steam.exe") || isProcessRunning(matching: "steamwebhelper.exe"))
             && !isProcessRunning(matching: "DJMAX RESPECT V.exe") {
@@ -399,7 +396,6 @@ public struct BottleManager {
         let targetRefreshRate: Int
         let forceSDR: Bool
         let dllOverrides: String
-        let shaderCachePath: String
     }
 
     private static func mergeWineLibraryPaths(_ baseEnv: [String: String], wineBin: URL) -> [String: String] {

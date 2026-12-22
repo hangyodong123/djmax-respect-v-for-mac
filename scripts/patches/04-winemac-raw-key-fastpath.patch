@@ -24,17 +24,22 @@
  @implementation WineApplication
  
  @synthesize wineController;
-@@ -203,6 +219,19 @@
+@@ -203,6 +219,24 @@
              }
  
              [self setupObservations];
 +
 +            if (djmax_raw_key_fastpath_enabled())
 +            {
-+                /* Disable macOS App Nap & Timer Coalescing directly inside the Wine process
-+                   so Unity's 120fps frame timer & 1000Hz input polling never get coalesced. */
++                /* Disable macOS App Nap & Timer Coalescing inside the actual game process only
++                   (skip Steam helpers & Wine explorer so E-core isolation and Mac idle sleep work cleanly). */
++                NSString *cmdLine = [[[NSProcessInfo processInfo] arguments] componentsJoinedByString:@" "];
++                BOOL isHelper =
++                    ([cmdLine rangeOfString:@"steamwebhelper" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
++                    ([cmdLine rangeOfString:@"steam.exe" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
++                    ([cmdLine rangeOfString:@"explorer.exe" options:NSCaseInsensitiveSearch].location != NSNotFound);
 +                static id<NSObject> djmax_latency_activity = nil;
-+                if (!djmax_latency_activity)
++                if (!isHelper && !djmax_latency_activity)
 +                {
 +                    djmax_latency_activity = [[[NSProcessInfo processInfo]
 +                        beginActivityWithOptions:(NSActivityUserInitiated | NSActivityLatencyCritical)
@@ -44,7 +49,7 @@
  
              keyboardType = LMGetKbdType();
  
-@@ -545,6 +574,8 @@
+@@ -545,6 +579,8 @@
      - (void) keyboardSelectionDidChange:(BOOL)force
      {
          TISInputSourceRef inputSource, inputSourceLayout;
@@ -53,7 +58,7 @@
  
          if (!force)
          {
-@@ -617,6 +648,7 @@
+@@ -617,6 +653,7 @@
  
      - (void) enabledKeyboardInputSourcesChanged
      {
@@ -61,7 +66,7 @@
          macdrv_layout_list_needs_update = TRUE;
      }
  
-@@ -1900,7 +1932,23 @@
+@@ -1900,7 +1937,23 @@
          NSEventType type = [anEvent type];
  
          if (type == NSEventTypeFlagsChanged)
@@ -85,7 +90,7 @@
          else if (type == NSEventTypeMouseMoved || type == NSEventTypeLeftMouseDragged ||
                   type == NSEventTypeRightMouseDragged || type == NSEventTypeOtherMouseDragged)
          {
-@@ -1929,16 +1977,38 @@
+@@ -1929,17 +1982,39 @@
                  [anEvent.window sendEvent:anEvent];
                  ret = TRUE;
              }
@@ -118,15 +123,16 @@
 -                if ([window isKindOfClass:[WineWindow class]])
 +                if (isWineWindow)
                      [window postKeyEvent:anEvent];
-+            }
+             }
 +            if (djmax_raw_key_fastpath_enabled() && isWineWindow &&
 +                !([anEvent modifierFlags] & NSEventModifierFlagCommand))
 +            {
 +                ret = TRUE;
-             }
++            }
          }
  
-@@ -2368,6 +2438,7 @@
+         return ret;
+@@ -2368,6 +2443,7 @@
          }
  
          CFRelease(enabledSources);
@@ -134,29 +140,29 @@
          return ret;
       }
  
-@@ -2435,6 +2506,8 @@
+@@ -2434,6 +2510,8 @@
+     {
          NSNumber* displayID;
          NSDictionary* modesToRealize = [latentDisplayModes autorelease];
- 
-+        __sync_lock_test_and_set(&djmax_cached_is_ime, -1);
 +
++        __sync_lock_test_and_set(&djmax_cached_is_ime, -1);
+ 
          latentDisplayModes = [[NSMutableDictionary alloc] init];
          for (displayID in modesToRealize)
-         {
-@@ -2918,6 +2991,13 @@
- bool macdrv_using_input_method(void)
+@@ -2919,6 +2997,13 @@
  {
      __block bool ret;
-+
+ 
 +    if (djmax_raw_key_fastpath_enabled())
 +    {
 +        int cached = __sync_fetch_and_add(&djmax_cached_is_ime, 0);
 +        if (cached >= 0)
 +            return cached != 0;
 +    }
- 
++
      OnMainThread(^{
          ret = [[WineApplicationController sharedController] inputSourceIsInputMethod];
+     });
 --- a/dlls/winemac.drv/cocoa_event.m
 +++ b/dlls/winemac.drv/cocoa_event.m
 @@ -200,10 +200,23 @@

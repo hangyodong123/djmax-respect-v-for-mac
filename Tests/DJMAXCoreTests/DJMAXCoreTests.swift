@@ -36,7 +36,7 @@ struct DJMAXCoreTests {
         #expect(env["MTL_HUD_ENABLED"] == "1")
         #expect(env["GST_PLUGIN_FEATURE_RANK"] == "vtdec_hw:MAX,vtdec:HIGH")
         #expect(env["DXMT_SHADER_CACHE"] == "1")
-        #expect(env["DXMT_SHADER_CACHE_PATH"] == "/tmp/djmax-test-bottle/dxmt-shader-cache")
+        #expect(env["DXMT_SHADER_CACHE_PATH"] == nil)
         #expect(env["WINEDLLOVERRIDES"]?.contains("mscoree=d") == true)
         #expect(env["WINEDLLOVERRIDES"]?.contains("mshtml=d") == true)
         #expect(env["WINEDLLOVERRIDES"]?.contains("winedbg.exe=d") == true)

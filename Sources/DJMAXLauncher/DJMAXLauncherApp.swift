@@ -6,12 +6,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
-        // Recover any stale audio/IME settings left behind if a previous session crashed
+        // Recover any stale audio/IME/process-priority state left behind if a previous session crashed
         _ = WatchdogGuard.recoverIfNeeded()
+        BottleManager.restoreSteamWebHelperPriority()
+        BottleManager.cleanupOrphanedWineDevices()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         _ = WatchdogGuard.recoverIfNeeded()
+        BottleManager.restoreSteamWebHelperPriority()
+        BottleManager.cleanupOrphanedWineDevices()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
