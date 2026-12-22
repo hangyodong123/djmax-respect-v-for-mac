@@ -569,12 +569,10 @@ struct ContentView: View {
             Divider()
 
             guideRow(
-                section: "DISPLAY (창모드 추천)",
+                section: "DISPLAY (창모드 · 전체화면 권장)",
                 items: [
-                    "디스플레이 모드: Windowed (창모드)",
-                    "초당 프레임 제한: 120 fps (저발열·기본) 또는 240 fps (끊김 최소화)",
-                    "런처 수동 주사율: '제한 없음' 유지",
-                    "전체화면(Fullscreen): 최적 세팅 검증 후 추가 예정"
+                    "창모드(Windowed): 게임 120 fps (저발열) 또는 240 fps (끊김 최소화) + 런처 수동 주사율 '제한 없음'",
+                    "전체화면(Fullscreen): 게임 '제한 없음(무제한)' + 런처 수동 주사율 '120 Hz' (120.00 FPS 평탄)"
                 ]
             )
 
