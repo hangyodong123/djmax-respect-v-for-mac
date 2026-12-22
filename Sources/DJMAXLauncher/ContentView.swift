@@ -212,19 +212,8 @@ final class LauncherViewModel: ObservableObject {
                 }
             }
 
-            proc.terminationHandler = { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    let restoreLogs = WatchdogGuard.recoverIfNeeded()
-                    restoreLogs.forEach { self.appendLog($0) }
-                    if let token = self.activeActivityToken {
-                        InputOptimizer.endLatencyCriticalActivity(token)
-                        self.activeActivityToken = nil
-                    }
-                    self.isGameRunning = false
-                    self.refreshTelemetry()
-                    self.appendLog("[세션 종료] macOS 오디오·키보드 입력기 설정이 원래대로 복구되었습니다.")
-                }
+            Task { @MainActor [weak self] in
+                await self?.monitorRunningSession(launcherProc: proc, steamOnly: steamOnly)
             }
         } catch {
             appendLog("[실행 오류] \(error.localizedDescription)")
@@ -237,6 +226,47 @@ final class LauncherViewModel: ObservableObject {
             isGameRunning = false
             refreshTelemetry()
         }
+    }
+
+    private func monitorRunningSession(launcherProc: Process, steamOnly: Bool) async {
+        // When Steam is already running, `steam.exe -applaunch 960170` hands off via IPC and exits in ~1s.
+        // Wait for the actual target process (DJMAX RESPECT V.exe or steam.exe) to finish before restoring IME/QoS!
+        if steamOnly {
+            while launcherProc.isRunning || BottleManager.isProcessRunning(matching: "steam.exe") {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+        } else {
+            var sawGame = false
+            for _ in 0..<45 {
+                if BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
+                    sawGame = true
+                    break
+                }
+                if !launcherProc.isRunning && !BottleManager.isProcessRunning(matching: "steam.exe") {
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            if sawGame {
+                while BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                }
+            } else {
+                while launcherProc.isRunning {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
+            }
+        }
+
+        let restoreLogs = WatchdogGuard.recoverIfNeeded()
+        restoreLogs.forEach { appendLog($0) }
+        if let token = activeActivityToken {
+            InputOptimizer.endLatencyCriticalActivity(token)
+            activeActivityToken = nil
+        }
+        isGameRunning = false
+        refreshTelemetry()
+        appendLog(steamOnly ? "[Steam 종료] Steam 세션이 종료되었습니다." : "[세션 종료] macOS 오디오·키보드 입력기 설정이 원래대로 복구되었습니다.")
     }
 
     func previewSpecForMode(_ mode: PlayMode) -> String {
@@ -266,9 +296,6 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     detectedHardwareBanner
-                    if vm.hardware.isLowPowerMode {
-                        lowPowerModeBanner
-                    }
                     modeSelectionSection
                     quickSetupOrReadyCard
                     advancedSettingsDisclosure
@@ -295,15 +322,6 @@ struct ContentView: View {
                         .padding(.vertical, 3)
                         .background(Color.accentColor.opacity(0.15))
                         .clipShape(Capsule())
-                    if vm.hardware.isLowPowerMode {
-                        Label("저전력 모드 실행 중", systemImage: "battery.25")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.orange)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.orange.opacity(0.16))
-                            .clipShape(Capsule())
-                    }
                 }
                 Text("맥북 사양과 주사율을 자동 감지하여 디제이맥스 최적의 싱크·입력 환경을 구성합니다")
                     .font(.subheadline)
@@ -368,30 +386,6 @@ struct ContentView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
-    private var lowPowerModeBanner: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "bolt.slash.circle.fill")
-                .font(.title3)
-                .foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("macOS 저전력 모드가 켜져 있습니다")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.orange)
-                Text("자동 최적 모드에서는 배터리·발열 보호를 위해 60Hz · 128 Samples로 낮춰 적용됩니다. 120Hz 저지연으로 플레이하려면 저전력 모드를 꺼 주세요.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(12)
-        .background(Color.orange.opacity(0.1))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color.orange.opacity(0.35), lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-    }
-
     // MARK: - 3 One-Click Mode Cards
 
     private var modeSelectionSection: some View {
@@ -436,6 +430,16 @@ struct ContentView: View {
                 Text(mode.title)
                     .font(.headline)
                     .foregroundStyle(.primary)
+
+                if mode == .autoOptimal && vm.hardware.isLowPowerMode {
+                    Label("macOS 저전력 모드 켜짐 (60Hz 자동 조정)", systemImage: "battery.25")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.14))
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                }
 
                 Text(mode.descriptionText)
                     .font(.caption)

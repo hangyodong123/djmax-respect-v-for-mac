@@ -406,7 +406,7 @@ public struct BottleManager {
         return env
     }
 
-    private static func isProcessRunning(matching pattern: String) -> Bool {
+    public static func isProcessRunning(matching pattern: String) -> Bool {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
         proc.arguments = ["-f", pattern]
