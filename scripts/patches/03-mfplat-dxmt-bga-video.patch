@@ -1,0 +1,19 @@
+--- a/dlls/mfplat/main.c
++++ b/dlls/mfplat/main.c
+@@ -2610,6 +2610,16 @@
+ HRESULT WINAPI MFCreateDXGIDeviceManager(UINT *token, IMFDXGIDeviceManager **manager)
+ {
+     struct dxgi_device_manager *object;
++    const char *disable_env;
++
++    /* DJMAX-Mac: DXMT v0.81 does not yet implement IDXGIResource::GetSharedHandle(),
++     * causing Unity 6 WindowsVideoMedia BGA playback to emit black frames when
++     * MFCreateDXGIDeviceManager succeeds. Returning E_NOTIMPL cleanly switches
++     * Unity VideoPlayer to direct VideoToolbox/GStreamer RGB32 texture upload. */
++    disable_env = getenv("WINE_DO_NOT_CREATE_DXGI_DEVICE_MANAGER");
++    if (disable_env && atoi(disable_env))
++        return E_NOTIMPL;
++
+     TRACE("%p, %p.\n", token, manager);
+ 
+     if (!token || !manager)

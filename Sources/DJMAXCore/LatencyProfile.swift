@@ -259,8 +259,9 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             "DJMAX_RAW_KEY_FASTPATH": "1",
             "DJMAX_METAL_MAX_DRAWABLES": String(latencyPreset.maxDrawableCount),
             "DJMAX_STEAM_INPROC_GPU": "1",
-            // DXMT v0.81 ships as Wine builtin DLLs; disable only desktop menu builder & Mono
-            "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=d"
+            "WINE_DO_NOT_CREATE_DXGI_DEVICE_MANAGER": "1",
+            // DXMT v0.81 ships as Wine builtin DLLs; disable Mono/Gecko/desktop menu builder popups
+            "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=d;mshtml=d"
         ]
         if showMetalHUD {
             env["MTL_HUD_ENABLED"] = "1"

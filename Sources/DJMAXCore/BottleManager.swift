@@ -204,6 +204,8 @@ public struct BottleManager {
         "winegstreamer"="builtin"
         "mfplat"="builtin,native"
         "mfreadwrite"="builtin,native"
+        "mscoree"=""
+        "mshtml"=""
         "winemenubuilder.exe"=""
 
         [HKEY_CURRENT_USER\\Software\\Wine\\Mac Driver]
