@@ -201,7 +201,9 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             self.audioBackend = .macCoreASIO
             // Pro/Max/Ultra Macs handle 64 samples effortlessly; base fanless Air models default to 128 samples for crackle-free safety
             self.latencyPreset = (hardware.isProOrHigherChip && !hardware.isLowPowerMode) ? .ultraLow : .balanced
-            self.targetRefreshRate = hardware.isLowPowerMode ? 60 : hardware.recommendedRefreshRate
+            // Use immediate Metal presentDrawable (0 = no DXMT cap) so DXMT never back-pressures DJMAX's in-game FPS limiter;
+            // only cap at 60Hz when macOS Low Power Mode is active.
+            self.targetRefreshRate = hardware.isLowPowerMode ? 60 : 0
             self.forceSDR = true
             self.lockSampleRate48k = true
             self.lockASCIIInputSource = true
@@ -212,7 +214,7 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             self.engineTrack = .djmaxPatched
             self.audioBackend = .macCoreASIO
             self.latencyPreset = hardware.isProOrHigherChip ? .extreme32 : .ultraLow
-            self.targetRefreshRate = hardware.recommendedRefreshRate
+            self.targetRefreshRate = 0
             self.forceSDR = true
             self.lockSampleRate48k = true
             self.lockASCIIInputSource = true

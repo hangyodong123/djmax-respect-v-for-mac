@@ -66,7 +66,7 @@ struct DJMAXCoreTests {
         #expect(cfg.latencyPreset == .balanced)
 
         cfg.applyPlayMode(.autoOptimal, hardware: normalMac)
-        #expect(cfg.targetRefreshRate == 120)
+        #expect(cfg.targetRefreshRate == 0)
         #expect(cfg.latencyPreset == .ultraLow)
     }
 
