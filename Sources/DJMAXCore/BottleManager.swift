@@ -456,8 +456,8 @@ public struct BottleManager {
     }
 
     /// Elevates the actual Wine game process (`DJMAX RESPECT V.exe`) and `wineserver` to macOS Tier-0
-    /// throughput & latency QoS (`taskpolicy -B -t 0 -l 0 -p <pid>`) so Apple Silicon keeps P-cores
-    /// responsive and never drops Wine into background throttling.
+    /// throughput & latency QoS (`taskpolicy -B -t 0 -l 0 -p <pid>`) while isolating background Steam
+    /// Chromium helpers (`steamwebhelper.exe`, never `steam.exe`) onto Apple Silicon E-cores (`-b -t 5 -l 5`).
     @discardableResult
     public static func boostWineGameProcessPriority() -> [String] {
         var logs: [String] = []
@@ -467,21 +467,43 @@ public struct BottleManager {
         ]
         for target in targets {
             for pid in matchingProcessIDs(matching: target.pattern) {
-                let tp = Process()
-                tp.executableURL = URL(fileURLWithPath: "/usr/sbin/taskpolicy")
-                tp.arguments = ["-B", "-t", "0", "-l", "0", "-p", String(pid)]
-                tp.standardOutput = Pipe()
-                tp.standardError = Pipe()
-                do {
-                    try tp.run()
-                    tp.waitUntilExit()
-                    if tp.terminationStatus == 0 {
-                        logs.append("[우선순위] \(target.label) (PID \(pid)) -> macOS Tier-0 최고 우선순위 적용 완료")
-                    }
-                } catch {}
+                if applyTaskPolicy(arguments: ["-B", "-t", "0", "-l", "0", "-p", String(pid)]) {
+                    logs.append("[우선순위] \(target.label) (PID \(pid)) -> macOS Tier-0 P-코어 최고 우선순위 적용")
+                }
             }
         }
+        var isolatedCount = 0
+        for pid in matchingProcessIDs(matching: "steamwebhelper.exe") {
+            if applyTaskPolicy(arguments: ["-b", "-t", "5", "-l", "5", "-p", String(pid)]) {
+                isolatedCount += 1
+            }
+        }
+        if isolatedCount > 0 {
+            logs.append("[E-코어 격리] steamwebhelper.exe \(isolatedCount)개 프로세스 백그라운드 격리 완료 (steam.exe 통신 유지)")
+        }
         return logs
+    }
+
+    /// Restores `steamwebhelper.exe` back to normal scheduling tiers after DJMAX exits so Steam UI remains responsive.
+    public static func restoreSteamWebHelperPriority() {
+        for pid in matchingProcessIDs(matching: "steamwebhelper.exe") {
+            _ = applyTaskPolicy(arguments: ["-B", "-t", "3", "-l", "3", "-p", String(pid)])
+        }
+    }
+
+    private static func applyTaskPolicy(arguments: [String]) -> Bool {
+        let tp = Process()
+        tp.executableURL = URL(fileURLWithPath: "/usr/sbin/taskpolicy")
+        tp.arguments = arguments
+        tp.standardOutput = Pipe()
+        tp.standardError = Pipe()
+        do {
+            try tp.run()
+            tp.waitUntilExit()
+            return tp.terminationStatus == 0
+        } catch {
+            return false
+        }
     }
 
     /// Reaps orphaned `winedevice.exe` processes that occasionally hang in macOS IOKit after `wineserver -k`.

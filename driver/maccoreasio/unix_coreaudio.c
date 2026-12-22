@@ -12,6 +12,7 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
 #include <dispatch/dispatch.h>
+#include <pthread/qos.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -182,6 +183,14 @@ static NTSTATUS unix_open(void *args) {
             kAudioObjectPropertyElementMain
         };
         AudioObjectSetPropertyData(devID, &bufAddr, 0, NULL, sizeof(frames), &frames);
+        AudioUnitSetProperty(
+            g_ctx.audio_unit,
+            kAudioDevicePropertyBufferFrameSize,
+            kAudioUnitScope_Global,
+            0,
+            &frames,
+            sizeof(frames)
+        );
 
         /* Query actual negotiated buffer size */
         UInt32 actual = target_frames;
@@ -310,6 +319,12 @@ static NTSTATUS unix_write_int32(void *args) {
 static NTSTATUS unix_wait_cycle(void *args) {
     struct maccoreasio_wait_params *p = (struct maccoreasio_wait_params *)args;
     if (!g_initialized || !p) return STATUS_UNSUCCESSFUL;
+
+    static _Thread_local int pump_qos_applied = 0;
+    if (!pump_qos_applied) {
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        pump_qos_applied = 1;
+    }
 
     uint32_t timeout_ms = p->timeout_ms ? p->timeout_ms : 50;
     while (atomic_load_explicit(&g_ctx.running, memory_order_acquire)) {

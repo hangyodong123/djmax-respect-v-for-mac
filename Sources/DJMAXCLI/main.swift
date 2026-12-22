@@ -158,6 +158,8 @@ struct DJMAXCLI {
         if !steamOnly {
             let restoreLogs = WatchdogGuard.recoverIfNeeded()
             restoreLogs.forEach { print($0) }
+            BottleManager.restoreSteamWebHelperPriority()
+            BottleManager.cleanupOrphanedWineDevices()
             if let activity {
                 InputOptimizer.endLatencyCriticalActivity(activity)
             }

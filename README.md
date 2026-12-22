@@ -15,7 +15,7 @@ Apple Silicon(M1 ~ M4) 맥북에서 **《디제이맥스 리스펙트 V (DJMAX R
    - `01-winecoreaudio-lowlatency-period.patch`: 기본 Wine 오디오 버퍼 하한(5~10ms)을 `DJMAX_AUDIO_PERIOD_FRAMES`(0.67~2.67ms)로 축소
    - `02-kernelbase-steam-inproc-gpu.patch`: Steam 원본 파일 수정 없이 `steamwebhelper.exe`에 `--in-process-gpu`를 자동 적용해 DXMT 환경의 Steam 로그인 검은 화면 해결
    - `03-mfplat-dxmt-bga-video.patch`: Unity 6 `VideoPlayer`의 `MFCreateDXGIDeviceManager` 경로를 정리해 Apple VideoToolbox(`vtdec_hw`)로 풀컬러 BGA 영상 정상 재생
-   - `04-winemac-raw-key-fastpath.patch`: `DJMAX_RAW_KEY_FASTPATH=1`일 때 일반 키(`KeyDown`/`KeyUp`) 및 좌·우 Shift 사이드 트랙(`FlagsChanged`)을 `NSApplication` 메뉴 탐색 없이 `WineWindow`로 직결하고, 매 키 입력마다 발생하던 메인 스레드 IME 조회(`ImmProcessKey`) 대기 시간을 약 34% 단축
+   - `04-winemac-raw-key-fastpath.patch`: `DJMAX_RAW_KEY_FASTPATH=1`일 때 일반 키(`KeyDown`/`KeyUp`) 및 좌·우 Shift 사이드 트랙(`FlagsChanged`)을 `NSApplication` 메뉴 탐색 없이 `WineWindow`로 직결하고, 매 키 입력마다 발생하던 메인 스레드 IME 조회(`ImmProcessKey`) 대기 시간을 약 34% 단축하며, 게임 프로세스 내부에서 `NSActivityLatencyCritical`을 활성화해 macOS App Nap·타이머 병합을 해제
 3. **자동 하드웨어 감지 & 3모드 원클릭 UI (`Sources/DJMAXLauncher/`)**
    - 맥북 칩셋, RAM, 디스플레이 주사율, macOS 저전력 모드를 실시간 감지해 `자동 최적 모드 (권장)`, `극한 판정 모드`, `저발열 · 배터리 모드`를 자동 세팅합니다.
    - 게임 중 영문(`ABC`) 입력기 잠금·키 길게 누르기 차단을 적용하고, 게임 종료 또는 비정상 종료 시 `WatchdogGuard`가 원래 한/영 입력기와 오디오 설정을 자동 복구합니다.
@@ -70,7 +70,7 @@ open "dist/DJMAX Launcher.app"
 
 * **오디오 지연 (`MacCoreASIO` + 실제 `fmodstudio.dll`):** `64 Samples` 기준 `3.58ms`, `32 Samples` 기준 `2.92ms` (기존 WASAPI 512 대비 약 `64ms` 단축)
 * **키 입력 경로 (`04-winemac-raw-key-fastpath.patch`):** `ImmProcessKey` 호출당 `95.29us -> 63.15us` (약 34% 단축), 9키 동시입력 및 좌·우 Shift 독립 인식 통과
-* **렌더링 (`DXMT v0.81` + Steam 오버레이 차단):** 창모드 `1800 x 1013` · `120 fps` (또는 `240 fps`: `245~260 FPS`, GPU `0.52~0.83ms`), `DJMAX RESPECT V.exe`·`wineserver`에 macOS Tier-0 (`taskpolicy -B -t 0 -l 0`) 직접 적용
+* **렌더링 · 스케줄링 (`DXMT v0.81` + Steam 오버레이 차단 + P/E 코어 격리):** 창모드 `1800 x 1013` · `120 fps` (또는 `240 fps`: `245~260 FPS`, GPU `0.52~0.83ms`), `DJMAX RESPECT V.exe`·`wineserver`에 macOS Tier-0 P-코어 우선순위(`taskpolicy -B -t 0 -l 0`) 적용 및 `steamwebhelper.exe` E-코어 격리(`-b -t 5 -l 5`, 종료 시 자동 원복)
 * **실제 플레이 검증:** 맥북 내장 키보드·스피커 · 창모드 `1800 x 1013` · `120 fps` · `MacCoreASIO 64 Samples` 환경 `4B SC` **`99.98% MAX COMBO`** (`MAX 100%` 1003 / `90%` 2 / `80%` 이하 0 / `BREAK` 0)
 
 ---

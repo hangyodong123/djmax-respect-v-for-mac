@@ -293,6 +293,7 @@ final class LauncherViewModel: ObservableObject {
 
         let restoreLogs = WatchdogGuard.recoverIfNeeded()
         restoreLogs.forEach { appendLog($0) }
+        BottleManager.restoreSteamWebHelperPriority()
         BottleManager.cleanupOrphanedWineDevices()
         if let token = activeActivityToken {
             InputOptimizer.endLatencyCriticalActivity(token)

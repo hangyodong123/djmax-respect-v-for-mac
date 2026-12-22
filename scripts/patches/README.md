@@ -20,3 +20,4 @@
 4. **`04-winemac-raw-key-fastpath.patch` (`dlls/winemac.drv/cocoa_app.m`, `cocoa_event.m`)**
    - `DJMAX_RAW_KEY_FASTPATH=1` 활성화 시 일반 키 입력(`KeyDown` / `KeyUp`)과 좌·우 Shift 사이드 트랙(`FlagsChanged`)을 `-[NSApplication sendEvent:]` 메뉴·리스폰더 탐색 없이 `WineWindow`로 직결합니다. (`Cmd` 단축키와 한글 IME 입력 시에는 기존 경로 유지)
    - 매 키 입력마다 Wine 입력 스레드를 Cocoa 메인 스레드에 동기 블로킹시키던 `macdrv_using_input_method()`의 `OnMainThread` + `TISCreateInputSourceList` 호출을 입력기 변경 알림 기반 원자 캐시로 대체하고, `WineEventQueue`의 매 키 입력 `NSIndexSet` 객체 할당을 제거합니다.
+   - Wine 게임 프로세스 내부에서 `NSActivityUserInitiated | NSActivityLatencyCritical`을 직접 활성화해 macOS App Nap과 타이머 병합(Timer Coalescing)을 해제합니다.
