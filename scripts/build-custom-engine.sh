@@ -6,9 +6,10 @@ set -euo pipefail
 #   1. 01-winecoreaudio-lowlatency-period.patch (32~128 sample CoreAudio buffer floor)
 #   2. 02-kernelbase-steam-inproc-gpu.patch (DXMT Steam CEF in-process Metal UI fix)
 #   3. 03-mfplat-dxmt-bga-video.patch (Unity 6 VideoToolbox BGA video fix on DXMT)
-#   4. DXMT builtin overlay (+x winemetal.so)
-#   5. GStreamer + Apple VideoToolbox hardware BGA decoding
-#   6. MacCoreASIO native Wine builtin ASIO 2.3 COM driver (3.58ms output latency)
+#   4. 04-winemac-raw-key-fastpath.patch (Cocoa key/flags direct dispatch + IME cache)
+#   5. DXMT builtin overlay (+x winemetal.so)
+#   6. GStreamer + Apple VideoToolbox hardware BGA decoding
+#   7. MacCoreASIO native Wine builtin ASIO 2.3 COM driver (3.58ms output latency)
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -52,7 +53,8 @@ cd "$WORK_DIR/sources/wine"
 for p in \
   "$REPO_ROOT/scripts/patches/01-winecoreaudio-lowlatency-period.patch" \
   "$REPO_ROOT/scripts/patches/02-kernelbase-steam-inproc-gpu.patch" \
-  "$REPO_ROOT/scripts/patches/03-mfplat-dxmt-bga-video.patch"; do
+  "$REPO_ROOT/scripts/patches/03-mfplat-dxmt-bga-video.patch" \
+  "$REPO_ROOT/scripts/patches/04-winemac-raw-key-fastpath.patch"; do
   echo "    Applying $(basename "$p")..."
   patch -p1 < "$p"
 done
