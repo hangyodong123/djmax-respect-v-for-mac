@@ -347,8 +347,11 @@ public struct BottleManager {
                     }
                     Thread.sleep(forTimeInterval: 0.3)
                 }
+                cleanupOrphanedWineDevices()
             }
         }
+        // Clean up any leftover orphaned winedevice.exe from earlier terminated sessions (only if no wineserver is alive).
+        cleanupOrphanedWineDevices()
         if let stampData = try? JSONEncoder().encode(desiredStamp) {
             try? stampData.write(to: stampURL, options: .atomic)
         }
@@ -432,6 +435,20 @@ public struct BottleManager {
         } catch {
             return false
         }
+    }
+
+    /// Reaps orphaned `winedevice.exe` processes that occasionally hang in macOS IOKit after `wineserver -k`.
+    /// Safety guard: ONLY executes when no `wineserver` process is running anywhere on the host.
+    public static func cleanupOrphanedWineDevices() {
+        guard !isProcessRunning(matching: "wineserver") else { return }
+        guard isProcessRunning(matching: "winedevice.exe") else { return }
+        let killProc = Process()
+        killProc.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+        killProc.arguments = ["-9", "-f", "winedevice\\.exe"]
+        killProc.standardOutput = Pipe()
+        killProc.standardError = Pipe()
+        try? killProc.run()
+        killProc.waitUntilExit()
     }
 
     private static func runWineProcess(executable: URL, arguments: [String], environment: [String: String]) throws {

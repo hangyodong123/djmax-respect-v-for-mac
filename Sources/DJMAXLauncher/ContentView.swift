@@ -288,6 +288,7 @@ final class LauncherViewModel: ObservableObject {
 
         let restoreLogs = WatchdogGuard.recoverIfNeeded()
         restoreLogs.forEach { appendLog($0) }
+        BottleManager.cleanupOrphanedWineDevices()
         if let token = activeActivityToken {
             InputOptimizer.endLatencyCriticalActivity(token)
             activeActivityToken = nil
