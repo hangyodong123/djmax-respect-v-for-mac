@@ -14,6 +14,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var showAdvancedSettings: Bool = false
     @Published var consoleLogs: [String] = []
     private var activeActivityToken: NSObjectProtocol?
+    private var powerStateObserver: NSObjectProtocol?
 
     init() {
         let detected = HardwareDetector.detectCurrentMac()
@@ -29,6 +30,47 @@ final class LauncherViewModel: ObservableObject {
 
         appendLog("하드웨어 자동 감지 완료: \(detected.summaryText)")
         refreshTelemetry()
+
+        powerStateObserver = NotificationCenter.default.addObserver(
+            forName: NSNotification.Name.NSProcessInfoPowerStateDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.hardware = HardwareDetector.detectCurrentMac()
+                if self.config.playMode == .autoOptimal {
+                    self.config.applyPlayMode(.autoOptimal, hardware: self.hardware)
+                    self.saveConfig()
+                }
+                self.appendLog(self.hardware.isLowPowerMode
+                    ? "[전원] macOS 저전력 모드 감지됨 -> 자동 최적 모드 60Hz · 128 Samples로 조정"
+                    : "[전원] macOS 저전력 모드 해제됨 -> 자동 최적 모드 \(self.config.targetRefreshRate)Hz · \(self.config.latencyPreset.audioPeriodFrames) Samples로 복귀")
+            }
+        }
+    }
+
+    /// Creates a SwiftUI Binding that only marks `.custom` on direct user interaction,
+    /// preventing programmatic preset updates from falsely reverting the selected PlayMode card.
+    func customBinding<T>(_ keyPath: WritableKeyPath<LauncherConfig, T>) -> Binding<T> {
+        Binding(
+            get: { self.config[keyPath: keyPath] },
+            set: { newValue in
+                self.config[keyPath: keyPath] = newValue
+                self.config.playMode = .custom
+                self.saveConfig()
+            }
+        )
+    }
+
+    func directBinding<T>(_ keyPath: WritableKeyPath<LauncherConfig, T>) -> Binding<T> {
+        Binding(
+            get: { self.config[keyPath: keyPath] },
+            set: { newValue in
+                self.config[keyPath: keyPath] = newValue
+                self.saveConfig()
+            }
+        )
     }
 
     func selectPlayMode(_ mode: PlayMode) {
@@ -224,6 +266,9 @@ struct ContentView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     detectedHardwareBanner
+                    if vm.hardware.isLowPowerMode {
+                        lowPowerModeBanner
+                    }
                     modeSelectionSection
                     quickSetupOrReadyCard
                     advancedSettingsDisclosure
@@ -250,6 +295,15 @@ struct ContentView: View {
                         .padding(.vertical, 3)
                         .background(Color.accentColor.opacity(0.15))
                         .clipShape(Capsule())
+                    if vm.hardware.isLowPowerMode {
+                        Label("저전력 모드 실행 중", systemImage: "battery.25")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.orange.opacity(0.16))
+                            .clipShape(Capsule())
+                    }
                 }
                 Text("맥북 사양과 주사율을 자동 감지하여 디제이맥스 최적의 싱크·입력 환경을 구성합니다")
                     .font(.subheadline)
@@ -311,6 +365,30 @@ struct ContentView: View {
         .padding(12)
         .frame(maxWidth: .infinity)
         .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var lowPowerModeBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "bolt.slash.circle.fill")
+                .font(.title3)
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("macOS 저전력 모드가 켜져 있습니다")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.orange)
+                Text("자동 최적 모드에서는 배터리·발열 보호를 위해 60Hz · 128 Samples로 낮춰 적용됩니다. 120Hz 저지연으로 플레이하려면 저전력 모드를 꺼 주세요.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.1))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.orange.opacity(0.35), lineWidth: 1)
+        )
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 
@@ -435,29 +513,25 @@ struct ContentView: View {
                         Text("엔진 · 사운드 세부 제어")
                             .font(.subheadline.bold())
 
-                        Picker("엔진 트랙", selection: $vm.config.engineTrack) {
+                        Picker("엔진 트랙", selection: vm.directBinding(\.engineTrack)) {
                             ForEach(EngineTrack.allCases) { track in
                                 Text(track.displayName).tag(track)
                             }
                         }
-                        .onChange(of: vm.config.engineTrack) { _, _ in vm.saveConfig() }
 
-                        Picker("오디오 백엔드", selection: $vm.config.audioBackend) {
+                        Picker("오디오 백엔드", selection: vm.customBinding(\.audioBackend)) {
                             ForEach(AudioBackendMode.allCases) { mode in
                                 Text(mode.displayName).tag(mode)
                             }
                         }
-                        .onChange(of: vm.config.audioBackend) { _, _ in vm.markCustomAndSave() }
 
-                        Picker("세부 버퍼 수치", selection: $vm.config.latencyPreset) {
+                        Picker("세부 버퍼 수치", selection: vm.customBinding(\.latencyPreset)) {
                             ForEach(LatencyPreset.allCases) { preset in
                                 Text(preset.displayName).tag(preset)
                             }
                         }
-                        .onChange(of: vm.config.latencyPreset) { _, _ in vm.markCustomAndSave() }
 
-                        Toggle("48,000 Hz 원음 샘플레이트 잠금", isOn: $vm.config.lockSampleRate48k)
-                            .onChange(of: vm.config.lockSampleRate48k) { _, _ in vm.markCustomAndSave() }
+                        Toggle("48,000 Hz 원음 샘플레이트 잠금", isOn: vm.customBinding(\.lockSampleRate48k))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -465,32 +539,25 @@ struct ContentView: View {
                         Text("키보드 · 렌더링 · 디버그 토글")
                             .font(.subheadline.bold())
 
-                        Picker("수동 주사율 제한", selection: $vm.config.targetRefreshRate) {
+                        Picker("수동 주사율 제한", selection: vm.customBinding(\.targetRefreshRate)) {
                             Text("60 Hz").tag(60)
                             Text("120 Hz (ProMotion)").tag(120)
                             Text("144 Hz").tag(144)
                             Text("240 Hz").tag(240)
                             Text("제한 없음").tag(0)
                         }
-                        .onChange(of: vm.config.targetRefreshRate) { _, _ in vm.markCustomAndSave() }
 
-                        Toggle("영문(ABC) 입력기 잠금 & 키 길게 누르기 차단 (한글 채팅 시 해제)", isOn: $vm.config.lockASCIIInputSource)
-                            .onChange(of: vm.config.lockASCIIInputSource) { _, _ in vm.markCustomAndSave() }
+                        Toggle("영문(ABC) 입력기 잠금 & 키 길게 누르기 차단 (한글 채팅 시 해제)", isOn: vm.customBinding(\.lockASCIIInputSource))
 
-                        Toggle("XDR/HDR 합성 우회 (dxgi.forceSDR)", isOn: $vm.config.forceSDR)
-                            .onChange(of: vm.config.forceSDR) { _, _ in vm.markCustomAndSave() }
+                        Toggle("XDR/HDR 합성 우회 (dxgi.forceSDR)", isOn: vm.customBinding(\.forceSDR))
 
-                        Toggle("테두리 없는 창모드 고정 (화이트스크린 방지)", isOn: $vm.config.borderlessWindowed)
-                            .onChange(of: vm.config.borderlessWindowed) { _, _ in vm.markCustomAndSave() }
+                        Toggle("테두리 없는 창모드 고정 (화이트스크린 방지)", isOn: vm.customBinding(\.borderlessWindowed))
 
-                        Toggle("Apple VideoToolbox 하드웨어 BGA 가속", isOn: $vm.config.hardwareBGADecoding)
-                            .onChange(of: vm.config.hardwareBGADecoding) { _, _ in vm.markCustomAndSave() }
+                        Toggle("Apple VideoToolbox 하드웨어 BGA 가속", isOn: vm.customBinding(\.hardwareBGADecoding))
 
-                        Toggle("Steam 백그라운드 크로미움 경량화", isOn: $vm.config.lightweightSteamMode)
-                            .onChange(of: vm.config.lightweightSteamMode) { _, _ in vm.markCustomAndSave() }
+                        Toggle("Steam 백그라운드 크로미움 경량화", isOn: vm.customBinding(\.lightweightSteamMode))
 
-                        Toggle("Metal Performance HUD 오버레이 표시 (FPS/프레임 타임 계측)", isOn: $vm.config.showMetalHUD)
-                            .onChange(of: vm.config.showMetalHUD) { _, _ in vm.saveConfig() }
+                        Toggle("Metal Performance HUD 오버레이 표시 (FPS/프레임 타임 계측)", isOn: vm.directBinding(\.showMetalHUD))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
