@@ -150,6 +150,7 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
     public var borderlessWindowed: Bool
     public var hardwareBGADecoding: Bool
     public var lightweightSteamMode: Bool
+    public var hideOtherAppsOnLaunch: Bool
 
     public init(
         playMode: PlayMode = .autoOptimal,
@@ -165,7 +166,8 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
         showMetalHUD: Bool = false,
         borderlessWindowed: Bool = true,
         hardwareBGADecoding: Bool = true,
-        lightweightSteamMode: Bool = true
+        lightweightSteamMode: Bool = true,
+        hideOtherAppsOnLaunch: Bool = false
     ) {
         self.playMode = playMode
         self.bottleRootPath = bottleRootPath
@@ -181,6 +183,27 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
         self.borderlessWindowed = borderlessWindowed
         self.hardwareBGADecoding = hardwareBGADecoding
         self.lightweightSteamMode = lightweightSteamMode
+        self.hideOtherAppsOnLaunch = hideOtherAppsOnLaunch
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = LauncherConfig()
+        self.playMode = try c.decodeIfPresent(PlayMode.self, forKey: .playMode) ?? defaults.playMode
+        self.bottleRootPath = try c.decodeIfPresent(String.self, forKey: .bottleRootPath) ?? defaults.bottleRootPath
+        self.steamLibraryPath = try c.decodeIfPresent(String.self, forKey: .steamLibraryPath) ?? defaults.steamLibraryPath
+        self.audioBackend = try c.decodeIfPresent(AudioBackendMode.self, forKey: .audioBackend) ?? defaults.audioBackend
+        self.latencyPreset = try c.decodeIfPresent(LatencyPreset.self, forKey: .latencyPreset) ?? defaults.latencyPreset
+        self.engineTrack = try c.decodeIfPresent(EngineTrack.self, forKey: .engineTrack) ?? defaults.engineTrack
+        self.targetRefreshRate = try c.decodeIfPresent(Int.self, forKey: .targetRefreshRate) ?? defaults.targetRefreshRate
+        self.forceSDR = try c.decodeIfPresent(Bool.self, forKey: .forceSDR) ?? defaults.forceSDR
+        self.lockSampleRate48k = try c.decodeIfPresent(Bool.self, forKey: .lockSampleRate48k) ?? defaults.lockSampleRate48k
+        self.lockASCIIInputSource = try c.decodeIfPresent(Bool.self, forKey: .lockASCIIInputSource) ?? defaults.lockASCIIInputSource
+        self.showMetalHUD = try c.decodeIfPresent(Bool.self, forKey: .showMetalHUD) ?? defaults.showMetalHUD
+        self.borderlessWindowed = try c.decodeIfPresent(Bool.self, forKey: .borderlessWindowed) ?? defaults.borderlessWindowed
+        self.hardwareBGADecoding = try c.decodeIfPresent(Bool.self, forKey: .hardwareBGADecoding) ?? defaults.hardwareBGADecoding
+        self.lightweightSteamMode = try c.decodeIfPresent(Bool.self, forKey: .lightweightSteamMode) ?? defaults.lightweightSteamMode
+        self.hideOtherAppsOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .hideOtherAppsOnLaunch) ?? false
     }
 
     /// Automatically configures every underlying audio, display, input, and thermal parameter

@@ -129,4 +129,13 @@ struct DJMAXCoreTests {
         // (64 + 24 + 8 + 24) / 48000 * 1000 = 120 / 48 = 2.5 ms
         #expect(abs(sample.totalEstimatedLatencyMs - 2.5) < 0.001)
     }
+
+    @Test("Legacy config JSON without hideOtherAppsOnLaunch decodes cleanly with default false")
+    func testLegacyConfigDecoding() throws {
+        let legacyJSON = #"{"playMode":"auto_optimal","targetRefreshRate":0}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(LauncherConfig.self, from: legacyJSON)
+        #expect(decoded.playMode == .autoOptimal)
+        #expect(decoded.targetRefreshRate == 0)
+        #expect(decoded.hideOtherAppsOnLaunch == false)
+    }
 }

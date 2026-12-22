@@ -276,6 +276,9 @@ final class LauncherViewModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
             if sawGame {
+                if config.hideOtherAppsOnLaunch {
+                    hideBackgroundAppsForGameplay()
+                }
                 while BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
                 }
@@ -305,6 +308,28 @@ final class LauncherViewModel: ObservableObject {
         let ms = String(format: "%.2fms", (Double(frames) / 48_000.0) * 1000.0)
         let hz = preview.targetRefreshRate > 0 ? "\(preview.targetRefreshRate)Hz" : "무제한"
         return "\(frames) Samples (\(ms)) · \(hz) 직결"
+    }
+
+    private func hideBackgroundAppsForGameplay() {
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        var hiddenCount = 0
+        for app in NSWorkspace.shared.runningApplications {
+            guard app.activationPolicy == .regular,
+                  app.processIdentifier != myPID,
+                  !app.isHidden else { continue }
+            let name = (app.localizedName ?? "").lowercased()
+            let bundle = (app.bundleIdentifier ?? "").lowercased()
+            if name.contains("wine") || name.contains("steam") || name.contains("djmax") ||
+               bundle.contains("wine") || bundle.contains("steam") || bundle.contains("djmax") {
+                continue
+            }
+            if app.hide() {
+                hiddenCount += 1
+            }
+        }
+        if hiddenCount > 0 {
+            appendLog("[화면 최적화] 백그라운드 앱 \(hiddenCount)개 창 숨김 (앱 종료 없음 · WindowServer 부하 감소)")
+        }
     }
 
     private func appendLog(_ message: String) {
@@ -549,7 +574,7 @@ struct ContentView: View {
                     "디스플레이 모드: Windowed (창모드)",
                     "초당 프레임 제한: 120 fps (저발열·기본) 또는 240 fps (끊김 최소화)",
                     "런처 수동 주사율: '제한 없음' 유지",
-                    "전체화면 대안: Borderless + 게임 무제한 + 런처 120 Hz"
+                    "전체화면(Fullscreen): 최적 세팅 검증 후 추가 예정"
                 ]
             )
 
@@ -710,6 +735,9 @@ struct ContentView: View {
                         Toggle("Apple VideoToolbox 하드웨어 BGA 가속", isOn: vm.customBinding(\.hardwareBGADecoding))
 
                         Toggle("Steam 백그라운드 크로미움 경량화", isOn: vm.customBinding(\.lightweightSteamMode))
+
+                        Toggle("게임 실행 시 다른 앱 창 숨기기 (WindowServer 부하 감소)", isOn: vm.directBinding(\.hideOtherAppsOnLaunch))
+                            .help("실행 중인 다른 앱을 끄지 않고 창만 숨겨 WindowServer 화면 합성 부하를 줄입니다. Dock 클릭이나 Cmd+Tab으로 즉시 복구됩니다.")
 
                         Toggle("Metal Performance HUD 오버레이 표시 (FPS/프레임 타임 계측)", isOn: vm.directBinding(\.showMetalHUD))
                     }
