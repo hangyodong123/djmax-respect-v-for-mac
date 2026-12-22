@@ -39,6 +39,7 @@ struct DJMAXCoreTests {
         #expect(env["DXMT_SHADER_CACHE_PATH"] == "/tmp/djmax-test-bottle/dxmt-shader-cache")
         #expect(env["WINEDLLOVERRIDES"]?.contains("mscoree=d") == true)
         #expect(env["WINEDLLOVERRIDES"]?.contains("mshtml=d") == true)
+        #expect(env["WINEDLLOVERRIDES"]?.contains("winedbg.exe=d") == true)
         #expect(env["WINEDLLOVERRIDES"]?.contains("gameoverlayrenderer64=d") == true)
         #expect(env["WINEDLLOVERRIDES"]?.contains("gameoverlayrenderer=d") == true)
     }

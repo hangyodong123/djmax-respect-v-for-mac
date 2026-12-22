@@ -325,24 +325,26 @@ public struct BottleManager {
             dllOverrides: env["WINEDLLOVERRIDES"] ?? "",
             shaderCachePath: env["DXMT_SHADER_CACHE_PATH"] ?? ""
         )
-        if isProcessRunning(matching: "steam.exe") && !isProcessRunning(matching: "DJMAX RESPECT V.exe") {
+        if (isProcessRunning(matching: "steam.exe") || isProcessRunning(matching: "steamwebhelper.exe"))
+            && !isProcessRunning(matching: "DJMAX RESPECT V.exe") {
             let previousStamp: SteamEnvStamp? = {
                 guard let data = try? Data(contentsOf: stampURL) else { return nil }
                 return try? JSONDecoder().decode(SteamEnvStamp.self, from: data)
             }()
             if previousStamp != desiredStamp {
-                // Gracefully ask existing Steam to shut down so new env vars apply cleanly
-                try? runWineProcess(executable: wineBin, arguments: [steamExe.path, "-shutdown"], environment: env)
-                for _ in 0..<8 {
-                    if !isProcessRunning(matching: "steam.exe") { break }
-                    Thread.sleep(forTimeInterval: 0.5)
+                // Cleanly terminate the entire Wine session before relaunching Steam with new env vars.
+                // Avoid calling `steam.exe -shutdown` directly: if Steam is already exiting, that command
+                // spawns a new Steam instance without `-no-cef-sandbox` and triggers `steamwebhelper.exe` crashes.
+                let wineserverBin = wineBin.deletingLastPathComponent().appendingPathComponent("wineserver")
+                if FileManager.default.isExecutableFile(atPath: wineserverBin.path) {
+                    try? runWineProcess(executable: wineserverBin, arguments: ["-k"], environment: env)
+                    try? runWineProcess(executable: wineserverBin, arguments: ["-w"], environment: env)
                 }
-                if isProcessRunning(matching: "steam.exe") {
-                    let wineserverBin = wineBin.deletingLastPathComponent().appendingPathComponent("wineserver")
-                    if FileManager.default.isExecutableFile(atPath: wineserverBin.path) {
-                        try? runWineProcess(executable: wineserverBin, arguments: ["-k"], environment: env)
-                        Thread.sleep(forTimeInterval: 0.5)
+                for _ in 0..<10 {
+                    if !isProcessRunning(matching: "steam.exe") && !isProcessRunning(matching: "steamwebhelper.exe") {
+                        break
                     }
+                    Thread.sleep(forTimeInterval: 0.3)
                 }
             }
         }

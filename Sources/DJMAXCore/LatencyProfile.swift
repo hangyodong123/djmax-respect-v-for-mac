@@ -269,9 +269,9 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             "DJMAX_METAL_MAX_DRAWABLES": String(latencyPreset.maxDrawableCount),
             "DJMAX_STEAM_INPROC_GPU": "1",
             "WINE_DO_NOT_CREATE_DXGI_DEVICE_MANAGER": "1",
-            // DXMT v0.81 ships as Wine builtin DLLs; disable Mono/Gecko/desktop menu builder popups
+            // DXMT v0.81 ships as Wine builtin DLLs; disable Mono/Gecko/desktop menu builder/crash popups
             // and Steam Overlay Present() hooks that add frame-pacing jitter in rhythm gameplay.
-            "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=d;mshtml=d;gameoverlayrenderer64=d;gameoverlayrenderer=d"
+            "WINEDLLOVERRIDES": "winemenubuilder.exe=d;winedbg.exe=d;mscoree=d;mshtml=d;gameoverlayrenderer64=d;gameoverlayrenderer=d"
         ]
         if showMetalHUD {
             env["MTL_HUD_ENABLED"] = "1"
