@@ -1,0 +1,37 @@
+--- a/dlls/kernelbase/process.c
++++ b/dlls/kernelbase/process.c
+@@ -564,6 +564,34 @@
+             FIXME("HACK: not starting powershell.exe.\n");
+             SetLastError( ERROR_FILE_NOT_FOUND );
+             return FALSE;
++        }
++    }
++
++    /* DJMAX-Mac: DXMT does not support cross-process DXGI swapchains used by
++     * Chromium's out-of-process gpu-process in steamwebhelper.exe. When
++     * DJMAX_STEAM_INPROC_GPU=1 is set, append --in-process-gpu to the browser
++     * steamwebhelper.exe invocation so DXMT renders Steam UI natively via Metal
++     * in-process without modifying any Steam binary on disk. */
++    {
++        char inproc[8];
++
++        if (tidy_cmdline &&
++            GetEnvironmentVariableA( "DJMAX_STEAM_INPROC_GPU", inproc, sizeof(inproc) ) == 1 &&
++            inproc[0] == '1' &&
++            wcsstr( tidy_cmdline, L"steamwebhelper.exe" ) &&
++            !wcsstr( tidy_cmdline, L"--type=" ) &&
++            !wcsstr( tidy_cmdline, L"--in-process-gpu" ))
++        {
++            static const WCHAR extra[] = L" --in-process-gpu --no-sandbox";
++            size_t len = lstrlenW( tidy_cmdline ) + ARRAY_SIZE( extra );
++            WCHAR *patched = RtlAllocateHeap( GetProcessHeap(), 0, len * sizeof(WCHAR) );
++            if (patched)
++            {
++                lstrcpyW( patched, tidy_cmdline );
++                lstrcatW( patched, extra );
++                if (tidy_cmdline != cmd_line) RtlFreeHeap( GetProcessHeap(), 0, tidy_cmdline );
++                tidy_cmdline = patched;
++            }
+         }
+     }
+ 

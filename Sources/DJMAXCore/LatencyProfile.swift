@@ -165,7 +165,7 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
         steamLibraryPath: String = LauncherPaths.defaultSteamLibraryURL.path,
         audioBackend: AudioBackendMode = .macCoreASIO,
         latencyPreset: LatencyPreset = .ultraLow,
-        engineTrack: EngineTrack = .stockBaseline,
+        engineTrack: EngineTrack = .djmaxPatched,
         targetRefreshRate: Int = 120,
         forceSDR: Bool = true,
         lockSampleRate48k: Bool = true,
@@ -253,13 +253,14 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             "WINEESYNC": "1",
             "WINEMSYNC": "1",
             "DXMT_CONFIG": buildDXMTConfigString(),
-            // Custom patched winecoreaudio.drv / MacCoreASIO / winemac.drv / DXMT hooks
+            // Custom patched winecoreaudio.drv / MacCoreASIO / kernelbase Steam CEF / DXMT hooks
             "DJMAX_AUDIO_BACKEND": audioBackend.rawValue,
             "DJMAX_AUDIO_PERIOD_FRAMES": String(latencyPreset.audioPeriodFrames),
             "DJMAX_RAW_KEY_FASTPATH": "1",
             "DJMAX_METAL_MAX_DRAWABLES": String(latencyPreset.maxDrawableCount),
-            // Force DLL overrides so DXMT d3d11/dxgi and GStreamer media foundation run cleanly
-            "WINEDLLOVERRIDES": "d3d11,dxgi=n,b;winemenubuilder.exe=d;mscoree=d"
+            "DJMAX_STEAM_INPROC_GPU": "1",
+            // DXMT v0.81 ships as Wine builtin DLLs; disable only desktop menu builder & Mono
+            "WINEDLLOVERRIDES": "winemenubuilder.exe=d;mscoree=d"
         ]
         if showMetalHUD {
             env["MTL_HUD_ENABLED"] = "1"

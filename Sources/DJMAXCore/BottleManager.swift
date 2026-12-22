@@ -180,9 +180,9 @@ public struct BottleManager {
         Windows Registry Editor Version 5.00
 
         [HKEY_CURRENT_USER\\Software\\Wine\\DllOverrides]
-        "d3d11"="native,builtin"
-        "dxgi"="native,builtin"
-        "winemetal"="builtin,native"
+        "d3d11"=-
+        "dxgi"=-
+        "winemetal"=-
         "winegstreamer"="builtin"
         "mfplat"="builtin,native"
         "mfreadwrite"="builtin,native"
@@ -282,15 +282,15 @@ public struct BottleManager {
 
         let proc = Process()
         proc.executableURL = wineBin
-        // Pass `-cef-disable-gpu` & `-cef-disable-sandbox` so Steam's Chromium login/library window
-        // never hits Wine+DXMT multi-process GPU black-screen bugs AND consumes 0% GPU during gameplay!
+        // Custom patched CrossOver 26.3.0 Wine renders Steam CEF natively via DXMT Metal
+        // using our kernelbase `DJMAX_STEAM_INPROC_GPU=1` hook — no `-cef-disable-gpu` needed!
         var steamArgs = [
             steamExe.path,
-            "-no-cef-sandbox",
-            "-cef-disable-sandbox",
-            "-cef-disable-gpu",
-            "-cef-disable-gpu-compositing"
+            "-no-cef-sandbox"
         ]
+        if config.engineTrack == .stockBaseline {
+            steamArgs.append(contentsOf: ["-cef-disable-sandbox", "-cef-disable-gpu", "-cef-disable-gpu-compositing"])
+        }
         if config.lightweightSteamMode {
             steamArgs.append(contentsOf: ["-nofriendsui", "-nochatui"])
             // Only start minimized (`-silent`) when launching DJMAX directly, NEVER when opening Steam UI!
@@ -307,6 +307,8 @@ public struct BottleManager {
         for (k, v) in env {
             mergedEnv[k] = v
         }
+        let wineLib = wineBin.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib").path
+        mergedEnv["DYLD_FALLBACK_LIBRARY_PATH"] = "\(wineLib):/usr/lib"
         proc.environment = mergedEnv
         proc.qualityOfService = .userInteractive
         try proc.run()

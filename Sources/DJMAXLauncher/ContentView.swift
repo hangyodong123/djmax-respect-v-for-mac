@@ -155,6 +155,21 @@ final class LauncherViewModel: ObservableObject {
             let proc = try BottleManager.launchDJMAX(config: snapshot, launchSteamOnly: steamOnly)
             appendLog(steamOnly ? "[Steam] Steam 클라이언트 실행됨 (PID \(proc.processIdentifier))" : "[DJMAX] 저지연 부스터 적용 및 DJMAX RESPECT V 실행됨 (PID \(proc.processIdentifier))")
 
+            // Yield macOS Cooperative Activation so Steam / DJMAX rises cleanly in front of the launcher
+            Task { @MainActor in
+                for delayNs in [UInt64(2_000_000_000), UInt64(5_000_000_000), UInt64(8_000_000_000)] {
+                    try? await Task.sleep(nanoseconds: delayNs)
+                    let wineApps = NSWorkspace.shared.runningApplications.filter { app in
+                        let name = (app.localizedName ?? "").lowercased()
+                        return name.contains("wine") || name.contains("steam")
+                    }
+                    if let target = wineApps.last {
+                        NSApp.yieldActivation(to: target)
+                        target.activate(options: [.activateAllWindows])
+                    }
+                }
+            }
+
             proc.terminationHandler = { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
@@ -526,7 +541,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("현재 활성 세팅: \(vm.config.playMode.title)")
                     .font(.caption.weight(.semibold))
-                Text("오디오 \(vm.config.latencyPreset.audioPeriodFrames) Samples · 화면 \(vm.config.targetRefreshRate > 0 ? "\(vm.config.targetRefreshRate)Hz" : "무제한") · 엔진 \(vm.engineStatus?.baselineWineVersion ?? "준비 중")")
+                Text("오디오 \(vm.config.latencyPreset.audioPeriodFrames) Samples · 화면 \(vm.config.targetRefreshRate > 0 ? "\(vm.config.targetRefreshRate)Hz" : "무제한") · 엔진 \(vm.config.engineTrack == .djmaxPatched && (vm.engineStatus?.patchedWineAvailable == true) ? "DJMAX Custom (CrossOver 26.3 + DXMT)" : (vm.engineStatus?.baselineWineVersion ?? "준비 중"))")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
