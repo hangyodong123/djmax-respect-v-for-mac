@@ -63,6 +63,21 @@ final class LauncherViewModel: ObservableObject {
         )
     }
 
+    func engineTrackBinding() -> Binding<EngineTrack> {
+        Binding(
+            get: { self.config.engineTrack },
+            set: { newTrack in
+                self.config.engineTrack = newTrack
+                if newTrack == .stockBaseline {
+                    // Baseline engine does not ship MacCoreASIO or the custom low-latency CoreAudio patch
+                    self.config.audioBackend = .tunedCoreAudioWASAPI
+                }
+                self.config.playMode = .custom
+                self.saveConfig()
+            }
+        )
+    }
+
     func directBinding<T>(_ keyPath: WritableKeyPath<LauncherConfig, T>) -> Binding<T> {
         Binding(
             get: { self.config[keyPath: keyPath] },
@@ -529,22 +544,33 @@ struct ContentView: View {
                         Text("엔진 · 사운드 세부 제어")
                             .font(.subheadline.bold())
 
-                        Picker("엔진 트랙", selection: vm.directBinding(\.engineTrack)) {
+                        Picker("엔진 트랙", selection: vm.engineTrackBinding()) {
                             ForEach(EngineTrack.allCases) { track in
                                 Text(track.displayName).tag(track)
                             }
                         }
+
+                        let isBaseline = vm.config.engineTrack == .stockBaseline
 
                         Picker("오디오 백엔드", selection: vm.customBinding(\.audioBackend)) {
                             ForEach(AudioBackendMode.allCases) { mode in
                                 Text(mode.displayName).tag(mode)
                             }
                         }
+                        .disabled(isBaseline)
 
                         Picker("세부 버퍼 수치", selection: vm.customBinding(\.latencyPreset)) {
                             ForEach(LatencyPreset.allCases) { preset in
                                 Text(preset.displayName).tag(preset)
                             }
+                        }
+                        .disabled(isBaseline)
+
+                        if isBaseline {
+                            Label("Baseline 순정 엔진은 MacCoreASIO 및 커스텀 저지연 버퍼 패치를 지원하지 않아 WASAPI 기본값으로 고정됩니다.", systemImage: "info.circle")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
 
                         Toggle("48,000 Hz 원음 샘플레이트 잠금", isOn: vm.customBinding(\.lockSampleRate48k))
@@ -624,7 +650,9 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("현재 활성 세팅: \(vm.config.playMode.title)")
                     .font(.caption.weight(.semibold))
-                Text("오디오 \(vm.config.latencyPreset.audioPeriodFrames) Samples · 화면 \(vm.config.targetRefreshRate > 0 ? "\(vm.config.targetRefreshRate)Hz" : "무제한") · 엔진 \(vm.config.engineTrack == .djmaxPatched && (vm.engineStatus?.patchedWineAvailable == true) ? "DJMAX Custom (CrossOver 26.3 + DXMT)" : (vm.engineStatus?.baselineWineVersion ?? "준비 중"))")
+                Text(vm.config.engineTrack == .stockBaseline
+                    ? "오디오 순정 WASAPI · 화면 \(vm.config.targetRefreshRate > 0 ? "\(vm.config.targetRefreshRate)Hz" : "무제한") · 엔진 Baseline (\(vm.engineStatus?.baselineWineVersion ?? "Wine"))"
+                    : "오디오 \(vm.config.latencyPreset.audioPeriodFrames) Samples · 화면 \(vm.config.targetRefreshRate > 0 ? "\(vm.config.targetRefreshRate)Hz" : "무제한") · 엔진 \(vm.engineStatus?.patchedWineAvailable == true ? "DJMAX Custom (CrossOver 26.3 + DXMT)" : (vm.engineStatus?.baselineWineVersion ?? "준비 중"))")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }

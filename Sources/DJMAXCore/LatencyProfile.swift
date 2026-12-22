@@ -197,6 +197,7 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
         self.playMode = mode
         switch mode {
         case .autoOptimal:
+            self.engineTrack = .djmaxPatched
             self.audioBackend = .macCoreASIO
             // Pro/Max/Ultra Macs handle 64 samples effortlessly; base fanless Air models default to 128 samples for crackle-free safety
             self.latencyPreset = (hardware.isProOrHigherChip && !hardware.isLowPowerMode) ? .ultraLow : .balanced
@@ -208,6 +209,7 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             self.hardwareBGADecoding = true
             self.lightweightSteamMode = true
         case .extremeJudgment:
+            self.engineTrack = .djmaxPatched
             self.audioBackend = .macCoreASIO
             self.latencyPreset = hardware.isProOrHigherChip ? .extreme32 : .ultraLow
             self.targetRefreshRate = hardware.recommendedRefreshRate
@@ -218,6 +220,7 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             self.hardwareBGADecoding = true
             self.lightweightSteamMode = true
         case .ecoBattery:
+            self.engineTrack = .djmaxPatched
             self.audioBackend = .macCoreASIO
             self.latencyPreset = .balanced
             self.targetRefreshRate = 60
@@ -228,7 +231,9 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             self.hardwareBGADecoding = true
             self.lightweightSteamMode = true
         case .custom:
-            break
+            if self.engineTrack == .stockBaseline {
+                self.audioBackend = .tunedCoreAudioWASAPI
+            }
         }
     }
 
