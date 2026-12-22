@@ -143,6 +143,7 @@ struct DJMAXCLI {
                     Thread.sleep(forTimeInterval: 1.0)
                 }
                 if sawGame {
+                    BottleManager.boostWineGameProcessPriority().forEach { print($0) }
                     while BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
                         Thread.sleep(forTimeInterval: 1.5)
                     }

@@ -276,6 +276,8 @@ final class LauncherViewModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
             if sawGame {
+                let prioLogs = BottleManager.boostWineGameProcessPriority()
+                prioLogs.forEach { appendLog($0) }
                 if config.hideOtherAppsOnLaunch {
                     hideBackgroundAppsForGameplay()
                 }
@@ -569,10 +571,12 @@ struct ContentView: View {
             Divider()
 
             guideRow(
-                section: "DISPLAY (창모드 · 전체화면 권장)",
+                section: "DISPLAY (실측 최적 · 창모드 권장)",
                 items: [
-                    "창모드(Windowed): 게임 120 fps (저발열) 또는 240 fps (끊김 최소화) + 런처 수동 주사율 '제한 없음'",
-                    "전체화면(Fullscreen): 게임 '제한 없음(무제한)' + 런처 수동 주사율 '120 Hz' (120.00 FPS 평탄)"
+                    "디스플레이 모드: Windowed (창모드 · 전체화면 대비 판정 안정적)",
+                    "해상도: 1800 x 1013 (14인치 맥북 프로 가로 1:1 권장)",
+                    "초당 프레임 제한: 120 fps (실측 99.98% 최적 · 끊김 시 240 fps)",
+                    "런처 수동 주사율: '제한 없음' 유지"
                 ]
             )
 

@@ -59,8 +59,7 @@ open "dist/DJMAX Launcher.app"
 | 메뉴 | 권장 설정 | 비고 |
 |---|---|---|
 | **런처 모드** | `자동 최적 모드 (권장)` | `64 Samples (3.58ms)` · `MacCoreASIO` · 수동 주사율 `제한 없음` |
-| **DISPLAY (창모드)** | `Windowed` · `120 fps` 또는 `240 fps` | 런처 수동 주사율 `제한 없음` (저발열 `120 fps`, 끊김 최소화 `240 fps`) |
-| **DISPLAY (전체화면)** | `Fullscreen` · 게임 `무제한` | 런처 수동 주사율 `120 Hz` (주·관찰 최저 `120.00 FPS` 평탄 그래프) |
+| **DISPLAY** | `Windowed` · `1800 x 1013` · `120 fps` | 런처 수동 주사율 `제한 없음` (실측 `99.98%` 최적 · 창모드 미세 끊김 시 `240 fps`) |
 | **SOUND** | `[ASIO] DJMAX Mac CoreASIO` | 내장 스피커 또는 유선 이어폰 권장 (블루투스 비권장) |
 | **CONTROL** | `입력 확인 빈도 1000 (1ms)` | 내장 키보드·1000Hz 유선 기계식 키보드 공통 권장 (`4000`은 CPU 과열 유발) |
 | **BGA 영상** | `ON` 유지 가능 | VideoToolbox 하드웨어 디코딩으로 GPU 시간 `0.76~1.06ms` 수준 |
@@ -71,8 +70,8 @@ open "dist/DJMAX Launcher.app"
 
 * **오디오 지연 (`MacCoreASIO` + 실제 `fmodstudio.dll`):** `64 Samples` 기준 `3.58ms`, `32 Samples` 기준 `2.92ms` (기존 WASAPI 512 대비 약 `64ms` 단축)
 * **키 입력 경로 (`04-winemac-raw-key-fastpath.patch`):** `ImmProcessKey` 호출당 `95.29us -> 63.15us` (약 34% 단축), 9키 동시입력 및 좌·우 Shift 독립 인식 통과
-* **렌더링 (`DXMT v0.81` + Steam 오버레이 차단):** 창모드 `240 fps` 기준 `245~260 FPS` (최저 `235.86 FPS`, GPU `0.52~0.83ms`), `Fullscreen` + 게임 무제한 + 런처 `120 Hz` 기준 주·관찰 최저 `120.00 FPS` 평탄 그래프 (`Cmd+Tab` 정상 복귀)
-* **실제 플레이 검증:** 맥북 내장 키보드·스피커 환경 `4B SC` `99.94% MAX COMBO` (`MAX 100%` 999 / `90%` 6 / `80%` 이하 0 / `BREAK` 0)
+* **렌더링 (`DXMT v0.81` + Steam 오버레이 차단):** 창모드 `1800 x 1013` · `120 fps` (또는 `240 fps`: `245~260 FPS`, GPU `0.52~0.83ms`), `DJMAX RESPECT V.exe`·`wineserver`에 macOS Tier-0 (`taskpolicy -B -t 0 -l 0`) 직접 적용
+* **실제 플레이 검증:** 맥북 내장 키보드·스피커 · 창모드 `1800 x 1013` · `120 fps` · `MacCoreASIO 64 Samples` 환경 `4B SC` **`99.98% MAX COMBO`** (`MAX 100%` 1003 / `90%` 2 / `80%` 이하 0 / `BREAK` 0)
 
 ---
 

@@ -437,6 +437,53 @@ public struct BottleManager {
         }
     }
 
+    public static func matchingProcessIDs(matching pattern: String) -> [Int32] {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        proc.arguments = ["-f", pattern]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else { return [] }
+            let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            return out.split(whereSeparator: \.isNewline).compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
+        } catch {
+            return []
+        }
+    }
+
+    /// Elevates the actual Wine game process (`DJMAX RESPECT V.exe`) and `wineserver` to macOS Tier-0
+    /// throughput & latency QoS (`taskpolicy -B -t 0 -l 0 -p <pid>`) so Apple Silicon keeps P-cores
+    /// responsive and never drops Wine into background throttling.
+    @discardableResult
+    public static func boostWineGameProcessPriority() -> [String] {
+        var logs: [String] = []
+        let targets: [(label: String, pattern: String)] = [
+            ("DJMAX RESPECT V.exe", "DJMAX RESPECT V.exe"),
+            ("wineserver", "wineserver")
+        ]
+        for target in targets {
+            for pid in matchingProcessIDs(matching: target.pattern) {
+                let tp = Process()
+                tp.executableURL = URL(fileURLWithPath: "/usr/sbin/taskpolicy")
+                tp.arguments = ["-B", "-t", "0", "-l", "0", "-p", String(pid)]
+                tp.standardOutput = Pipe()
+                tp.standardError = Pipe()
+                do {
+                    try tp.run()
+                    tp.waitUntilExit()
+                    if tp.terminationStatus == 0 {
+                        logs.append("[우선순위] \(target.label) (PID \(pid)) -> macOS Tier-0 최고 우선순위 적용 완료")
+                    }
+                } catch {}
+            }
+        }
+        return logs
+    }
+
     /// Reaps orphaned `winedevice.exe` processes that occasionally hang in macOS IOKit after `wineserver -k`.
     /// Safety guard: ONLY executes when no `wineserver` process is running anywhere on the host.
     public static func cleanupOrphanedWineDevices() {
