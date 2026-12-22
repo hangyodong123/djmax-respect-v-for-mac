@@ -35,8 +35,12 @@ struct DJMAXCoreTests {
         #expect(env["WINE_DO_NOT_CREATE_DXGI_DEVICE_MANAGER"] == "1")
         #expect(env["MTL_HUD_ENABLED"] == "1")
         #expect(env["GST_PLUGIN_FEATURE_RANK"] == "vtdec_hw:MAX,vtdec:HIGH")
+        #expect(env["DXMT_SHADER_CACHE"] == "1")
+        #expect(env["DXMT_SHADER_CACHE_PATH"] == "/tmp/djmax-test-bottle/dxmt-shader-cache")
         #expect(env["WINEDLLOVERRIDES"]?.contains("mscoree=d") == true)
         #expect(env["WINEDLLOVERRIDES"]?.contains("mshtml=d") == true)
+        #expect(env["WINEDLLOVERRIDES"]?.contains("gameoverlayrenderer64=d") == true)
+        #expect(env["WINEDLLOVERRIDES"]?.contains("gameoverlayrenderer=d") == true)
     }
 
     @Test("Auto Optimal mode lowers refresh rate and buffer when macOS Low Power Mode is active")
@@ -81,6 +85,8 @@ struct DJMAXCoreTests {
         #expect(reg.contains("\"KeyboardDelay\"=\"0\""))
         #expect(reg.contains("\"mscoree\"=\"\""))
         #expect(reg.contains("\"mshtml\"=\"\""))
+        #expect(reg.contains("\"gameoverlayrenderer64\"=\"\""))
+        #expect(reg.contains("\"gameoverlayrenderer\"=\"\""))
     }
 
     @Test("External SSD Steam library symlink redirects steamapps cleanly")

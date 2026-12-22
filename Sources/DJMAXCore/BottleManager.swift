@@ -207,6 +207,8 @@ public struct BottleManager {
         "mscoree"=""
         "mshtml"=""
         "winemenubuilder.exe"=""
+        "gameoverlayrenderer64"=""
+        "gameoverlayrenderer"=""
 
         [HKEY_CURRENT_USER\\Software\\Wine\\Mac Driver]
         "RetinaMode"="n"
@@ -318,7 +320,10 @@ public struct BottleManager {
             audioPeriodFrames: config.latencyPreset.audioPeriodFrames,
             showMetalHUD: config.showMetalHUD,
             hardwareBGADecoding: config.hardwareBGADecoding,
-            targetRefreshRate: config.targetRefreshRate
+            targetRefreshRate: config.targetRefreshRate,
+            forceSDR: config.forceSDR,
+            dllOverrides: env["WINEDLLOVERRIDES"] ?? "",
+            shaderCachePath: env["DXMT_SHADER_CACHE_PATH"] ?? ""
         )
         if isProcessRunning(matching: "steam.exe") && !isProcessRunning(matching: "DJMAX RESPECT V.exe") {
             let previousStamp: SteamEnvStamp? = {
@@ -386,6 +391,9 @@ public struct BottleManager {
         let showMetalHUD: Bool
         let hardwareBGADecoding: Bool
         let targetRefreshRate: Int
+        let forceSDR: Bool
+        let dllOverrides: String
+        let shaderCachePath: String
     }
 
     private static func mergeWineLibraryPaths(_ baseEnv: [String: String], wineBin: URL) -> [String: String] {

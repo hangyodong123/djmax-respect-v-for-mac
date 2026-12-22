@@ -584,6 +584,7 @@ struct ContentView: View {
                         Picker("수동 주사율 제한", selection: vm.customBinding(\.targetRefreshRate)) {
                             Text("60 Hz").tag(60)
                             Text("120 Hz (ProMotion)").tag(120)
+                            Text("125 Hz (120Hz 경계 밀림 방지)").tag(125)
                             Text("144 Hz").tag(144)
                             Text("240 Hz").tag(240)
                             Text("제한 없음").tag(0)
