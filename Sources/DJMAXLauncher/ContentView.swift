@@ -12,6 +12,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var isBusy: Bool = false
     @Published var isGameRunning: Bool = false
     @Published var showAdvancedSettings: Bool = false
+    @Published var showInGameGuidePopover: Bool = false
     @Published var consoleLogs: [String] = []
     private var activeActivityToken: NSObjectProtocol?
     private var powerStateObserver: NSObjectProtocol?
@@ -356,6 +357,16 @@ struct ContentView: View {
             }
             Spacer()
             Button {
+                vm.showInGameGuidePopover.toggle()
+            } label: {
+                Label("인게임 권장 세팅", systemImage: "lightbulb")
+            }
+            .help("디제이맥스 F10 설정 메뉴에서 맞추면 좋은 화면·사운드·입력 권장 조합을 확인합니다.")
+            .popover(isPresented: $vm.showInGameGuidePopover, arrowEdge: .bottom) {
+                inGameGuidePopoverView
+            }
+
+            Button {
                 vm.refreshTelemetry()
             } label: {
                 Label("새로고침", systemImage: "arrow.clockwise")
@@ -493,6 +504,104 @@ struct ContentView: View {
             .clipShape(RoundedRectangle(cornerRadius: 12))
         }
         .buttonStyle(.plain)
+        .help(modeTooltip(for: mode))
+    }
+
+    private func modeTooltip(for mode: PlayMode) -> String {
+        switch mode {
+        case .autoOptimal:
+            return "대부분의 플레이에 권장합니다. 64 Samples(약 3.58ms)와 주사율 제한 해제로 창모드 240fps에 최적화되어 있습니다."
+        case .extremeJudgment:
+            return "유선 이어폰·DAC 기록 경신용입니다. 32 Samples(약 2.92ms)로 64 대비 0.66ms 더 낮추지만 CPU 호출이 2배 늘어납니다."
+        case .ecoBattery:
+            return "배터리·저발열용입니다. 128 Samples와 60Hz 고정으로 전력 소모를 최소화합니다."
+        case .custom:
+            return "고급 설정에서 세부 값을 직접 조합한 상태입니다."
+        }
+    }
+
+    // MARK: - In-Game Recommended Settings Popover
+
+    private var inGameGuidePopoverView: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("디제이맥스 인게임 권장 세팅 (F10)", systemImage: "slider.horizontal.below.rectangle")
+                    .font(.headline)
+                Spacer()
+                Button("닫기") {
+                    vm.showInGameGuidePopover = false
+                }
+                .buttonStyle(.borderless)
+                .font(.caption)
+            }
+
+            Text("맥북 120Hz(ProMotion) 실측 기준으로 노트 끊김과 입력 지연을 최소화한 조합입니다.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            guideRow(
+                section: "DISPLAY (창모드 추천)",
+                items: [
+                    "디스플레이 모드: Windowed (창모드)",
+                    "초당 프레임 제한: 240 fps (런처 수동 주사율 '제한 없음')",
+                    "전체화면 대안: Borderless + 게임 무제한 + 런처 120 Hz"
+                ]
+            )
+
+            guideRow(
+                section: "SOUND (가장 중요)",
+                items: [
+                    "재생 장치: [ASIO] DJMAX Mac CoreASIO",
+                    "유선 이어폰 또는 내장 스피커 사용 (블루투스 비권장)"
+                ]
+            )
+
+            guideRow(
+                section: "CONTROL",
+                items: [
+                    "입력 확인 빈도: 1000 (1ms) 또는 500",
+                    "4000 (0.25ms)는 맥북 키보드 체감 이득 없이 발열만 증가"
+                ]
+            )
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("참고 팁")
+                    .font(.caption.bold())
+                Text("• 평소엔 '자동 최적 모드(64 Samples)'로 충분하며, 극한 모드(32 Samples)와의 소리 지연 차이는 0.66ms입니다.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("• 게임 120 fps와 런처 120 Hz를 동시에 켜면 프레임이 출렁이므로 제한은 한 곳에만 거세요.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("• BGA는 켜도 GPU 부하가 1ms 미만이라 끊김 없이 유지할 수 있습니다.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(18)
+        .frame(width: 410)
+    }
+
+    private func guideRow(section: String, items: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(section)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+            ForEach(items, id: \.self) { item in
+                Text("• \(item)")
+                    .font(.caption)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     // MARK: - Storage & Initial Steam Readiness Card
