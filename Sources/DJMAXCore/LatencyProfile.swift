@@ -115,14 +115,6 @@ public enum LatencyPreset: String, CaseIterable, Codable, Sendable, Identifiable
         case .compatible: return 256
         }
     }
-
-    /// Target swapchain drawable queue depth (used by custom patched DXMT).
-    public var maxDrawableCount: Int {
-        switch self {
-        case .extreme32, .ultraLow, .balanced: return 2
-        case .compatible: return 3
-        }
-    }
 }
 
 /// Engine flavor allowing instant A/B comparison between stock Wine+DXMT and DJMAX custom-patched builds.
@@ -262,11 +254,9 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             "DXMT_CONFIG": buildDXMTConfigString(),
             "DXMT_SHADER_CACHE": "1",
             "DXMT_SHADER_CACHE_PATH": URL(fileURLWithPath: winePrefix).appendingPathComponent("dxmt-shader-cache").path,
-            // Custom patched winecoreaudio.drv / MacCoreASIO / kernelbase Steam CEF / DXMT hooks
-            "DJMAX_AUDIO_BACKEND": audioBackend.rawValue,
+            // Custom patched winecoreaudio.drv / MacCoreASIO / winemac.drv / kernelbase / mfplat hooks
             "DJMAX_AUDIO_PERIOD_FRAMES": String(latencyPreset.audioPeriodFrames),
             "DJMAX_RAW_KEY_FASTPATH": "1",
-            "DJMAX_METAL_MAX_DRAWABLES": String(latencyPreset.maxDrawableCount),
             "DJMAX_STEAM_INPROC_GPU": "1",
             "WINE_DO_NOT_CREATE_DXGI_DEVICE_MANAGER": "1",
             // DXMT v0.81 ships as Wine builtin DLLs; disable Mono/Gecko/desktop menu builder/crash popups

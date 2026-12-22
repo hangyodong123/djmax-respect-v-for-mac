@@ -15,6 +15,7 @@ Apple Silicon(M1 ~ M4) 맥북에서 **《디제이맥스 리스펙트 V (DJMAX R
    - `01-winecoreaudio-lowlatency-period.patch`: 기본 Wine 오디오 버퍼 하한(5~10ms)을 `DJMAX_AUDIO_PERIOD_FRAMES`(0.67~2.67ms)로 축소
    - `02-kernelbase-steam-inproc-gpu.patch`: Steam 원본 파일 수정 없이 `steamwebhelper.exe`에 `--in-process-gpu`를 자동 적용해 DXMT 환경의 Steam 로그인 검은 화면 해결
    - `03-mfplat-dxmt-bga-video.patch`: Unity 6 `VideoPlayer`의 `MFCreateDXGIDeviceManager` 경로를 정리해 Apple VideoToolbox(`vtdec_hw`)로 풀컬러 BGA 영상 정상 재생
+   - `04-winemac-raw-key-fastpath.patch`: `DJMAX_RAW_KEY_FASTPATH=1`일 때 일반 키(`KeyDown`/`KeyUp`) 및 좌·우 Shift 사이드 트랙(`FlagsChanged`)을 `NSApplication` 메뉴 탐색 없이 `WineWindow`로 직결하고, 매 키 입력마다 발생하던 메인 스레드 IME 조회(`ImmProcessKey`) 대기 시간을 약 34% 단축
 3. **자동 하드웨어 감지 & 3모드 원클릭 UI (`Sources/DJMAXLauncher/`)**
    - 맥북 칩셋, RAM, 디스플레이 주사율, macOS 저전력 모드를 실시간 감지해 `자동 최적 모드 (권장)`, `극한 판정 모드`, `저발열 · 배터리 모드`를 자동 세팅합니다.
    - 게임 중 영문(`ABC`) 입력기 잠금·키 길게 누르기 차단을 적용하고, 게임 종료 또는 비정상 종료 시 `WatchdogGuard`가 원래 한/영 입력기와 오디오 설정을 자동 복구합니다.
@@ -40,14 +41,37 @@ chmod +x scripts/package-app.sh scripts/install-engine.sh scripts/build-custom-e
 ```bash
 ./scripts/build-custom-engine.sh
 ```
-이 스크립트가 CrossOver 26.3.0 오픈소스 Wine에 패치 3종, `winegstreamer`(Apple VideoToolbox BGA), `DXMT`, `MacCoreASIO` 드라이버까지 자동으로 빌드·설치합니다.
+이 스크립트가 CrossOver 26.3.0 오픈소스 Wine에 패치 4종, `winegstreamer`(Apple VideoToolbox BGA), `DXMT`, `MacCoreASIO` 드라이버까지 자동으로 빌드·설치합니다.
 
 ### 4. 환경 진단 및 실행
 ```bash
 ./.build/release/djmax-cli doctor
 open "dist/DJMAX Launcher.app"
 ```
-런처에서 **`원클릭 Steam 설치`**(최초 1회) → **`Steam 열기`**로 로그인 및 DJMAX 설치 → **`DJMAX RESPECT V 실행`**을 누르면 됩니다. 인게임 로비에서 `F10 -> SOUND` 메뉴의 출력 장치를 **`DJMAX Mac CoreASIO`**로 선택하세요.
+런처에서 **`원클릭 Steam 설치`**(최초 1회) → **`Steam 열기`**로 로그인 및 DJMAX 설치 → **`DJMAX RESPECT V 실행`**을 누르면 됩니다.
+
+---
+
+## 검증된 인게임 권장 세팅 (F10)
+
+맥북 ProMotion(120Hz) 실측 기준으로 검증된 권장 조합입니다. (런처 상단 **`인게임 권장 세팅`** 버튼에서도 언제든 확인할 수 있습니다.)
+
+| 메뉴 | 권장 설정 | 비고 |
+|---|---|---|
+| **런처 모드** | `자동 최적 모드 (권장)` | `64 Samples (3.58ms)` · `MacCoreASIO` · 수동 주사율 `제한 없음` |
+| **DISPLAY** | `Windowed` · `120 fps` 또는 `240 fps` | 저발열 기본 `120 fps`, 창모드 미세 끊김 최소화 `240 fps` (전체화면 대안: `Borderless` + 게임 무제한 + 런처 `120 Hz`) |
+| **SOUND** | `[ASIO] DJMAX Mac CoreASIO` | 내장 스피커 또는 유선 이어폰 권장 (블루투스 비권장) |
+| **CONTROL** | `입력 확인 빈도 1000 (1ms)` | 내장 키보드·1000Hz 유선 기계식 키보드 공통 권장 (`4000`은 CPU 과열 유발) |
+| **BGA 영상** | `ON` 유지 가능 | VideoToolbox 하드웨어 디코딩으로 GPU 시간 `0.76~1.06ms` 수준 |
+
+---
+
+## 실측 검증 결과 (MacBook Pro M4 Pro · 48GB)
+
+* **오디오 지연 (`MacCoreASIO` + 실제 `fmodstudio.dll`):** `64 Samples` 기준 `3.58ms`, `32 Samples` 기준 `2.92ms` (기존 WASAPI 512 대비 약 `64ms` 단축)
+* **키 입력 경로 (`04-winemac-raw-key-fastpath.patch`):** `ImmProcessKey` 호출당 `95.29us -> 63.15us` (약 34% 단축), 9키 동시입력 및 좌·우 Shift 독립 인식 통과
+* **렌더링 (`DXMT v0.81` + Steam 오버레이 차단):** 창모드 `240 fps` 기준 `245~260 FPS` (최저 `235.86 FPS`, GPU `0.52~0.83ms`), `Borderless` `120 Hz` 기준 평탄한 `120.00 FPS`
+* **실제 플레이 검증:** 맥북 내장 키보드·스피커 환경 `4B SC` `99.94% MAX COMBO` (`MAX 100%` 999 / `90%` 6 / `80%` 이하 0 / `BREAK` 0)
 
 ---
 

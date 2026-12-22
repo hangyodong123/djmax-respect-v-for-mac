@@ -510,7 +510,7 @@ struct ContentView: View {
     private func modeTooltip(for mode: PlayMode) -> String {
         switch mode {
         case .autoOptimal:
-            return "대부분의 플레이에 권장합니다. 64 Samples(약 3.58ms)와 주사율 제한 해제로 창모드 240fps에 최적화되어 있습니다."
+            return "대부분의 플레이에 권장합니다. 64 Samples(약 3.58ms)와 주사율 제한 해제로 창모드 120fps·240fps에 최적화되어 있습니다."
         case .extremeJudgment:
             return "유선 이어폰·DAC 기록 경신용입니다. 32 Samples(약 2.92ms)로 64 대비 0.66ms 더 낮추지만 CPU 호출이 2배 늘어납니다."
         case .ecoBattery:
@@ -546,7 +546,8 @@ struct ContentView: View {
                 section: "DISPLAY (창모드 추천)",
                 items: [
                     "디스플레이 모드: Windowed (창모드)",
-                    "초당 프레임 제한: 240 fps (런처 수동 주사율 '제한 없음')",
+                    "초당 프레임 제한: 120 fps (저발열·기본) 또는 240 fps (끊김 최소화)",
+                    "런처 수동 주사율: '제한 없음' 유지",
                     "전체화면 대안: Borderless + 게임 무제한 + 런처 120 Hz"
                 ]
             )
