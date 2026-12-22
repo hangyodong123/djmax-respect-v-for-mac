@@ -31,8 +31,43 @@ struct DJMAXCoreTests {
         #expect(env["DJMAX_AUDIO_PERIOD_FRAMES"] == "64")
         #expect(env["DJMAX_RAW_KEY_FASTPATH"] == "1")
         #expect(env["DJMAX_METAL_MAX_DRAWABLES"] == "2")
+        #expect(env["DJMAX_STEAM_INPROC_GPU"] == "1")
+        #expect(env["WINE_DO_NOT_CREATE_DXGI_DEVICE_MANAGER"] == "1")
         #expect(env["MTL_HUD_ENABLED"] == "1")
         #expect(env["GST_PLUGIN_FEATURE_RANK"] == "vtdec_hw:MAX,vtdec:HIGH")
+        #expect(env["WINEDLLOVERRIDES"]?.contains("mscoree=d") == true)
+        #expect(env["WINEDLLOVERRIDES"]?.contains("mshtml=d") == true)
+    }
+
+    @Test("Auto Optimal mode lowers refresh rate and buffer when macOS Low Power Mode is active")
+    func testLowPowerModeAutoScaling() {
+        let lowPowerMac = HardwareProfile(
+            chipName: "Apple M4 Pro",
+            memoryGB: 48,
+            logicalCores: 14,
+            isProOrHigherChip: true,
+            displayName: "내장 Liquid Retina XDR 디스플레이",
+            displayMaxRefreshHz: 120,
+            isLowPowerMode: true
+        )
+        let normalMac = HardwareProfile(
+            chipName: "Apple M4 Pro",
+            memoryGB: 48,
+            logicalCores: 14,
+            isProOrHigherChip: true,
+            displayName: "내장 Liquid Retina XDR 디스플레이",
+            displayMaxRefreshHz: 120,
+            isLowPowerMode: false
+        )
+
+        var cfg = LauncherConfig()
+        cfg.applyPlayMode(.autoOptimal, hardware: lowPowerMac)
+        #expect(cfg.targetRefreshRate == 60)
+        #expect(cfg.latencyPreset == .balanced)
+
+        cfg.applyPlayMode(.autoOptimal, hardware: normalMac)
+        #expect(cfg.targetRefreshRate == 120)
+        #expect(cfg.latencyPreset == .ultraLow)
     }
 
     @Test("Registry preset registers MacCoreASIO COM driver and Unity Borderless Windowed mode")
@@ -44,6 +79,8 @@ struct DJMAXCoreTests {
         #expect(reg.contains("\"Screenmanager Fullscreen mode_h3630240806\"=dword:00000001"))
         #expect(reg.contains("\"RetinaMode\"=\"n\""))
         #expect(reg.contains("\"KeyboardDelay\"=\"0\""))
+        #expect(reg.contains("\"mscoree\"=\"\""))
+        #expect(reg.contains("\"mshtml\"=\"\""))
     }
 
     @Test("External SSD Steam library symlink redirects steamapps cleanly")

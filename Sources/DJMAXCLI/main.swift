@@ -39,6 +39,7 @@ struct DJMAXCLI {
         let hw = HardwareDetector.detectHeadless()
         print("\n[0] 자동 감지된 맥 하드웨어")
         print("  • 시스템 요약        : \(hw.summaryText)")
+        print("  • 저전력 모드        : \(hw.isLowPowerMode ? "ON (자동 최적 시 60Hz · 128 Samples로 조정)" : "OFF (120Hz · 64 Samples 최대 성능)")")
 
         let engine = EngineManager.inspectStatus()
         print("\n[1] 구동 엔진 상태")
@@ -125,7 +126,30 @@ struct DJMAXCLI {
         do {
             let proc = try BottleManager.launchDJMAX(config: cfg, launchSteamOnly: steamOnly)
             print("[Launch] 실행됨 (PID \(proc.processIdentifier))...")
-            proc.waitUntilExit()
+            if steamOnly {
+                while proc.isRunning || BottleManager.isProcessRunning(matching: "steam.exe") {
+                    Thread.sleep(forTimeInterval: 1.5)
+                }
+            } else {
+                var sawGame = false
+                for _ in 0..<45 {
+                    if BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
+                        sawGame = true
+                        break
+                    }
+                    if !proc.isRunning && !BottleManager.isProcessRunning(matching: "steam.exe") {
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 1.0)
+                }
+                if sawGame {
+                    while BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
+                        Thread.sleep(forTimeInterval: 1.5)
+                    }
+                } else {
+                    proc.waitUntilExit()
+                }
+            }
         } catch {
             print("오류: \(error.localizedDescription)")
         }

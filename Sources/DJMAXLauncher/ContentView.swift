@@ -118,16 +118,28 @@ final class LauncherViewModel: ObservableObject {
             let target = selectedURL.appendingPathComponent("DJMAXSteamApps", isDirectory: true)
             config.steamLibraryPath = target.path
             saveConfig()
+            let bottleURL = URL(fileURLWithPath: config.bottleRootPath, isDirectory: true)
+            do {
+                let linkMsg = try BottleManager.configureSteamLibraryStorage(bottleURL: bottleURL, targetSteamLibraryPath: target.path)
+                appendLog(linkMsg)
+            } catch {
+                appendLog("[Storage 오류] \(error.localizedDescription)")
+            }
             refreshTelemetry()
-            appendLog("[Storage] Steam 게임 데이터 경로 변경: \(target.path)")
         }
     }
 
     func resetToInternalLibraryFolder() {
         config.steamLibraryPath = LauncherPaths.defaultSteamLibraryURL.path
         saveConfig()
+        let bottleURL = URL(fileURLWithPath: config.bottleRootPath, isDirectory: true)
+        do {
+            let linkMsg = try BottleManager.configureSteamLibraryStorage(bottleURL: bottleURL, targetSteamLibraryPath: config.steamLibraryPath)
+            appendLog(linkMsg)
+        } catch {
+            appendLog("[Storage 오류] \(error.localizedDescription)")
+        }
         refreshTelemetry()
-        appendLog("[Storage] 기본 내장 Bottle 경로로 되돌렸습니다.")
     }
 
     /// One-click initial setup: ensures Bottle is provisioned and installs Steam if missing.
