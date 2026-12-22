@@ -225,7 +225,8 @@ static DWORD WINAPI asio_pump_thread_proc(LPVOID param) {
     long toggle = 0;
     while (InterlockedCompareExchange(&self->running, 0, 0) != 0) {
         struct maccoreasio_wait_params wp;
-        wp.target_fill_frames = self->buffer_frames; /* Keep at most 1 period queued for ultra-low latency */
+        /* Keep 1 period queued (minimum 64 frames = 1.33ms headroom so 32-sample mode resists Rosetta 2 jitter) */
+        wp.target_fill_frames = (self->buffer_frames < 64) ? 64 : self->buffer_frames;
         wp.timeout_ms = 25;
         wp.out_sample_pos = 0;
         wp.still_running = 0;

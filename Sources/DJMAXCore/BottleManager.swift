@@ -297,6 +297,8 @@ public struct BottleManager {
         d3d11.preferredMaxFrameRate = \(config.targetRefreshRate)
         """
         let bottleURL = URL(fileURLWithPath: config.bottleRootPath, isDirectory: true)
+        let shaderCacheURL = bottleURL.appendingPathComponent("dxmt-shader-cache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: shaderCacheURL, withIntermediateDirectories: true)
         let dxmtConfBottle = bottleURL.appendingPathComponent("dxmt.conf")
         try? dxmtConfContent.write(to: dxmtConfBottle, atomically: true, encoding: .utf8)
 

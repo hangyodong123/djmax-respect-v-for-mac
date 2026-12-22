@@ -260,6 +260,8 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             "WINEESYNC": "1",
             "WINEMSYNC": "1",
             "DXMT_CONFIG": buildDXMTConfigString(),
+            "DXMT_SHADER_CACHE": "1",
+            "DXMT_SHADER_CACHE_PATH": URL(fileURLWithPath: winePrefix).appendingPathComponent("dxmt-shader-cache").path,
             // Custom patched winecoreaudio.drv / MacCoreASIO / kernelbase Steam CEF / DXMT hooks
             "DJMAX_AUDIO_BACKEND": audioBackend.rawValue,
             "DJMAX_AUDIO_PERIOD_FRAMES": String(latencyPreset.audioPeriodFrames),
