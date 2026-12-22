@@ -227,6 +227,16 @@ static NTSTATUS unix_open(void *args) {
         sizeof(cb)
     );
 
+    UInt32 maxFrames = 4096;
+    AudioUnitSetProperty(
+        g_ctx.audio_unit,
+        kAudioUnitProperty_MaximumFramesPerSlice,
+        kAudioUnitScope_Global,
+        0,
+        &maxFrames,
+        sizeof(maxFrames)
+    );
+
     if (AudioUnitInitialize(g_ctx.audio_unit) != noErr) {
         AudioComponentInstanceDispose(g_ctx.audio_unit);
         p->status = -4;
@@ -260,6 +270,10 @@ static NTSTATUS unix_close(void *args) {
     AudioUnitUninitialize(g_ctx.audio_unit);
     AudioComponentInstanceDispose(g_ctx.audio_unit);
     g_ctx.audio_unit = NULL;
+    if (g_ctx.cycle_sem) {
+        dispatch_release(g_ctx.cycle_sem);
+        g_ctx.cycle_sem = NULL;
+    }
     g_initialized = 0;
     return STATUS_SUCCESS;
 }
