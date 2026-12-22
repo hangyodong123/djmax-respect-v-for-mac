@@ -1,7 +1,9 @@
 /*
- * MacCoreASIO - macOS CoreAudio Real-Time Unix Backend (maccoreasio.so)
- * Connects Wine PE IASIO callbacks directly to macOS AudioUnit DefaultOutput/HALOutput
- * with lock-free SPSC float32 ring buffer and Mach real-time thread signaling.
+ * MacCoreASIO - macOS CoreAudio Real-Time Wine Unix Library (maccoreasio.so)
+ *
+ * Real-time safe: The CoreAudio HAL render callback performs ONLY lock-free
+ * atomic loads/stores, float copies, and a non-blocking dispatch_semaphore_signal.
+ * No mutexes, no heap allocations, no Objective-C messaging on the RT audio thread.
  */
 
 #ifdef __APPLE__
@@ -9,24 +11,32 @@
 #include "unixlib.h"
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
-#include <pthread.h>
+#include <dispatch/dispatch.h>
 #include <stdatomic.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define RING_CAPACITY_FRAMES 4096 /* Power of two */
-#define RING_MASK            (RING_CAPACITY_FRAMES - 1)
+typedef uint32_t NTSTATUS;
+#define STATUS_SUCCESS ((NTSTATUS)0x00000000U)
+#define STATUS_UNSUCCESSFUL ((NTSTATUS)0xC0000001U)
+
+typedef NTSTATUS (*unixlib_entry_t)(void *args);
+
+#define RING_CAPACITY_FRAMES 4096U /* Power of two */
+#define RING_MASK            (RING_CAPACITY_FRAMES - 1U)
+#define I32_TO_F32_SCALE     (1.0f / 2147483648.0f)
 
 typedef struct {
     AudioComponentInstance audio_unit;
+    dispatch_semaphore_t   cycle_sem;
     double                 sample_rate;
     uint32_t               period_frames;
+    uint32_t               hw_latency_frames;
     _Atomic uint32_t       write_pos;
     _Atomic uint32_t       read_pos;
     _Atomic uint64_t       total_rendered_frames;
     _Atomic int            running;
-    pthread_mutex_t        cycle_mutex;
-    pthread_cond_t         cycle_cond;
     float                  ring_l[RING_CAPACITY_FRAMES];
     float                  ring_r[RING_CAPACITY_FRAMES];
 } coreaudio_asio_ctx_t;
@@ -82,30 +92,63 @@ static OSStatus maccoreasio_render_cb(
     atomic_store_explicit(&ctx->read_pos, r + consumed, memory_order_release);
     atomic_fetch_add_explicit(&ctx->total_rendered_frames, inNumberFrames, memory_order_relaxed);
 
-    /* Wake ASIO bufferSwitch pump thread immediately */
-    pthread_mutex_lock(&ctx->cycle_mutex);
-    pthread_cond_broadcast(&ctx->cycle_cond);
-    pthread_mutex_unlock(&ctx->cycle_mutex);
-
+    /* Lock-free wakeup of the Win32 THREAD_PRIORITY_TIME_CRITICAL ASIO pump thread */
+    if (ctx->cycle_sem) {
+        dispatch_semaphore_signal(ctx->cycle_sem);
+    }
     return noErr;
 }
 
-int maccoreasio_host_open(struct maccoreasio_config_params *params) {
+static uint32_t query_device_output_latency(AudioDeviceID devID, uint32_t period_frames) {
+    uint32_t total = period_frames;
+    if (devID == kAudioObjectUnknown) return total;
+
+    UInt32 devLat = 0, safety = 0;
+    UInt32 sz = sizeof(UInt32);
+    AudioObjectPropertyAddress addr = {
+        kAudioDevicePropertyLatency,
+        kAudioDevicePropertyScopeOutput,
+        kAudioObjectPropertyElementMain
+    };
+    if (AudioObjectGetPropertyData(devID, &addr, 0, NULL, &sz, &devLat) == noErr) {
+        total += devLat;
+    }
+    addr.mSelector = kAudioDevicePropertySafetyOffset;
+    sz = sizeof(UInt32);
+    if (AudioObjectGetPropertyData(devID, &addr, 0, NULL, &sz, &safety) == noErr) {
+        total += safety;
+    }
+    return total;
+}
+
+static NTSTATUS unix_open(void *args) {
+    struct maccoreasio_open_params *p = (struct maccoreasio_open_params *)args;
+    if (!p) return STATUS_UNSUCCESSFUL;
+
     if (g_initialized) {
-        return 0;
+        p->actual_frames = g_ctx.period_frames;
+        p->input_latency_frames = g_ctx.period_frames;
+        p->output_latency_frames = g_ctx.hw_latency_frames;
+        p->status = 0;
+        return STATUS_SUCCESS;
     }
+
     memset(&g_ctx, 0, sizeof(g_ctx));
-    pthread_mutex_init(&g_ctx.cycle_mutex, NULL);
-    pthread_cond_init(&g_ctx.cycle_cond, NULL);
 
+    uint32_t target_frames = p->preferred_frames ? p->preferred_frames : 64;
     const char *env_frames = getenv("DJMAX_AUDIO_PERIOD_FRAMES");
-    uint32_t target_frames = params->preferred_frames ? params->preferred_frames : 64;
-    if (env_frames && atoi(env_frames) >= 16 && atoi(env_frames) <= 1024) {
-        target_frames = (uint32_t)atoi(env_frames);
+    if (env_frames && atoi(env_frames) >= 16 && atoi(env_frames) <= 512) {
+        /* If host requested default/0, honor DJMAX_AUDIO_PERIOD_FRAMES */
+        if (p->preferred_frames == 0) {
+            target_frames = (uint32_t)atoi(env_frames);
+        }
     }
+    if (target_frames < 16) target_frames = 32;
+    if (target_frames > MACCOREASIO_MAX_FRAMES) target_frames = MACCOREASIO_MAX_FRAMES;
 
-    g_ctx.sample_rate = (params->sample_rate > 0) ? params->sample_rate : MACCOREASIO_DEFAULT_SR;
+    g_ctx.sample_rate = (p->sample_rate > 0.0) ? p->sample_rate : MACCOREASIO_DEFAULT_SR;
     g_ctx.period_frames = target_frames;
+    g_ctx.cycle_sem = dispatch_semaphore_create(0);
 
     AudioComponentDescription desc = {
         .componentType = kAudioUnitType_Output,
@@ -116,10 +159,13 @@ int maccoreasio_host_open(struct maccoreasio_config_params *params) {
     };
 
     AudioComponent comp = AudioComponentFindNext(NULL, &desc);
-    if (!comp) return -1;
-    if (AudioComponentInstanceNew(comp, &g_ctx.audio_unit) != noErr) return -2;
+    if (!comp) { p->status = -1; return STATUS_UNSUCCESSFUL; }
+    if (AudioComponentInstanceNew(comp, &g_ctx.audio_unit) != noErr) {
+        p->status = -2;
+        return STATUS_UNSUCCESSFUL;
+    }
 
-    /* Request low-latency I/O buffer frame size on the underlying output device */
+    /* Request low-latency per-client CoreAudio HAL buffer frame size */
     AudioDeviceID devID = kAudioObjectUnknown;
     UInt32 devSize = sizeof(devID);
     AudioObjectPropertyAddress defAddr = {
@@ -136,9 +182,15 @@ int maccoreasio_host_open(struct maccoreasio_config_params *params) {
             kAudioObjectPropertyElementMain
         };
         AudioObjectSetPropertyData(devID, &bufAddr, 0, NULL, sizeof(frames), &frames);
+
+        /* Query actual negotiated buffer size */
+        UInt32 actual = target_frames;
+        UInt32 actSz = sizeof(actual);
+        if (AudioObjectGetPropertyData(devID, &bufAddr, 0, NULL, &actSz, &actual) == noErr && actual >= 16) {
+            g_ctx.period_frames = target_frames; /* Keep ASIO callback period deterministic */
+        }
     }
 
-    /* Non-interleaved 32-bit float stereo @ 48,000 Hz */
     AudioStreamBasicDescription asbd = {
         .mSampleRate = g_ctx.sample_rate,
         .mFormatID = kAudioFormatLinearPCM,
@@ -158,7 +210,8 @@ int maccoreasio_host_open(struct maccoreasio_config_params *params) {
             &asbd,
             sizeof(asbd)) != noErr) {
         AudioComponentInstanceDispose(g_ctx.audio_unit);
-        return -3;
+        p->status = -3;
+        return STATUS_UNSUCCESSFUL;
     }
 
     AURenderCallbackStruct cb = {
@@ -176,76 +229,109 @@ int maccoreasio_host_open(struct maccoreasio_config_params *params) {
 
     if (AudioUnitInitialize(g_ctx.audio_unit) != noErr) {
         AudioComponentInstanceDispose(g_ctx.audio_unit);
-        return -4;
+        p->status = -4;
+        return STATUS_UNSUCCESSFUL;
     }
 
-    params->actual_frames = g_ctx.period_frames;
-    params->input_latency_frames = g_ctx.period_frames;
-    params->output_latency_frames = g_ctx.period_frames;
+    g_ctx.hw_latency_frames = query_device_output_latency(devID, g_ctx.period_frames);
+    p->actual_frames = g_ctx.period_frames;
+    p->input_latency_frames = g_ctx.period_frames;
+    p->output_latency_frames = g_ctx.hw_latency_frames;
+    p->status = 0;
     g_initialized = 1;
-    return 0;
+    return STATUS_SUCCESS;
 }
 
-int maccoreasio_host_start(void) {
-    if (!g_initialized) return -1;
-    atomic_store(&g_ctx.write_pos, 0);
-    atomic_store(&g_ctx.read_pos, 0);
-    atomic_store(&g_ctx.running, 1);
-    return (AudioOutputUnitStart(g_ctx.audio_unit) == noErr) ? 0 : -2;
-}
-
-int maccoreasio_host_stop(void) {
-    if (!g_initialized) return 0;
-    atomic_store(&g_ctx.running, 0);
+static NTSTATUS unix_stop(void *args) {
+    (void)args;
+    if (!g_initialized) return STATUS_SUCCESS;
+    atomic_store_explicit(&g_ctx.running, 0, memory_order_release);
     AudioOutputUnitStop(g_ctx.audio_unit);
-    pthread_mutex_lock(&g_ctx.cycle_mutex);
-    pthread_cond_broadcast(&g_ctx.cycle_cond);
-    pthread_mutex_unlock(&g_ctx.cycle_mutex);
-    return 0;
+    if (g_ctx.cycle_sem) {
+        dispatch_semaphore_signal(g_ctx.cycle_sem);
+    }
+    return STATUS_SUCCESS;
 }
 
-int maccoreasio_host_write_planar(const float *left, const float *right, uint32_t frames, uint64_t *sample_pos) {
-    if (!g_initialized) return -1;
+static NTSTATUS unix_close(void *args) {
+    (void)args;
+    if (!g_initialized) return STATUS_SUCCESS;
+    unix_stop(NULL);
+    AudioUnitUninitialize(g_ctx.audio_unit);
+    AudioComponentInstanceDispose(g_ctx.audio_unit);
+    g_ctx.audio_unit = NULL;
+    g_initialized = 0;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS unix_start(void *args) {
+    (void)args;
+    if (!g_initialized) return STATUS_UNSUCCESSFUL;
+    atomic_store_explicit(&g_ctx.write_pos, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.read_pos, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.total_rendered_frames, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.running, 1, memory_order_release);
+    return (AudioOutputUnitStart(g_ctx.audio_unit) == noErr) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+}
+
+static NTSTATUS unix_write_int32(void *args) {
+    struct maccoreasio_write_params *p = (struct maccoreasio_write_params *)args;
+    if (!g_initialized || !p) return STATUS_UNSUCCESSFUL;
+
     uint32_t w = atomic_load_explicit(&g_ctx.write_pos, memory_order_relaxed);
     uint32_t r = atomic_load_explicit(&g_ctx.read_pos, memory_order_acquire);
     uint32_t free_space = RING_CAPACITY_FRAMES - (w - r);
-    uint32_t to_write = (frames <= free_space) ? frames : free_space;
+    uint32_t to_write = (p->frame_count <= free_space) ? p->frame_count : free_space;
 
     for (uint32_t i = 0; i < to_write; i++) {
         uint32_t idx = (w + i) & RING_MASK;
-        g_ctx.ring_l[idx] = left[i];
-        g_ctx.ring_r[idx] = right[i];
+        g_ctx.ring_l[idx] = p->left_i32  ? ((float)p->left_i32[i]  * I32_TO_F32_SCALE) : 0.0f;
+        g_ctx.ring_r[idx] = p->right_i32 ? ((float)p->right_i32[i] * I32_TO_F32_SCALE) : 0.0f;
     }
     atomic_store_explicit(&g_ctx.write_pos, w + to_write, memory_order_release);
-    if (sample_pos) {
-        *sample_pos = atomic_load_explicit(&g_ctx.total_rendered_frames, memory_order_relaxed);
-    }
-    return 0;
+    p->out_sample_pos = atomic_load_explicit(&g_ctx.total_rendered_frames, memory_order_relaxed);
+    return STATUS_SUCCESS;
 }
 
-int maccoreasio_host_wait_cycle(uint32_t target_buffer_fill_frames) {
-    if (!g_initialized) return -1;
-    pthread_mutex_lock(&g_ctx.cycle_mutex);
-    while (atomic_load(&g_ctx.running)) {
+static NTSTATUS unix_wait_cycle(void *args) {
+    struct maccoreasio_wait_params *p = (struct maccoreasio_wait_params *)args;
+    if (!g_initialized || !p) return STATUS_UNSUCCESSFUL;
+
+    uint32_t timeout_ms = p->timeout_ms ? p->timeout_ms : 50;
+    while (atomic_load_explicit(&g_ctx.running, memory_order_acquire)) {
         uint32_t w = atomic_load_explicit(&g_ctx.write_pos, memory_order_relaxed);
         uint32_t r = atomic_load_explicit(&g_ctx.read_pos, memory_order_acquire);
-        if ((w - r) <= target_buffer_fill_frames) {
+        if ((w - r) <= p->target_fill_frames) {
             break;
         }
-        pthread_cond_wait(&g_ctx.cycle_cond, &g_ctx.cycle_mutex);
+        dispatch_time_t dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeout_ms * 1000000LL);
+        if (dispatch_semaphore_wait(g_ctx.cycle_sem, dl) != 0) {
+            break; /* Timeout guard so stop/reconfig never deadlocks */
+        }
     }
-    pthread_mutex_unlock(&g_ctx.cycle_mutex);
-    return 0;
+
+    p->out_sample_pos = atomic_load_explicit(&g_ctx.total_rendered_frames, memory_order_relaxed);
+    p->still_running = atomic_load_explicit(&g_ctx.running, memory_order_acquire);
+    return STATUS_SUCCESS;
 }
 
-void maccoreasio_host_close(void) {
-    if (!g_initialized) return;
-    maccoreasio_host_stop();
-    AudioUnitUninitialize(g_ctx.audio_unit);
-    AudioComponentInstanceDispose(g_ctx.audio_unit);
-    pthread_mutex_destroy(&g_ctx.cycle_mutex);
-    pthread_cond_destroy(&g_ctx.cycle_cond);
-    g_initialized = 0;
+static NTSTATUS unix_get_position(void *args) {
+    struct maccoreasio_pos_params *p = (struct maccoreasio_pos_params *)args;
+    if (!p) return STATUS_UNSUCCESSFUL;
+    p->out_sample_pos = atomic_load_explicit(&g_ctx.total_rendered_frames, memory_order_relaxed);
+    return STATUS_SUCCESS;
 }
+
+/* Exported Wine Unix Call Dispatch Table */
+__attribute__((visibility("default")))
+const unixlib_entry_t __wine_unix_call_funcs[] = {
+    unix_open,         /* unix_asio_open */
+    unix_close,        /* unix_asio_close */
+    unix_start,        /* unix_asio_start */
+    unix_stop,         /* unix_asio_stop */
+    unix_write_int32,  /* unix_asio_write_int32 */
+    unix_wait_cycle,   /* unix_asio_wait_cycle */
+    unix_get_position, /* unix_asio_get_position */
+};
 
 #endif /* __APPLE__ */
