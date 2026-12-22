@@ -42,6 +42,14 @@ struct DJMAXCoreTests {
         #expect(env["WINEDLLOVERRIDES"]?.contains("winedbg.exe=d") == true)
         #expect(env["WINEDLLOVERRIDES"]?.contains("gameoverlayrenderer64=d") == true)
         #expect(env["WINEDLLOVERRIDES"]?.contains("gameoverlayrenderer=d") == true)
+        #expect(env["WINEDLLOVERRIDES"]?.contains("maccoreasio=d") == false)
+
+        var wasapiCfg = cfg
+        wasapiCfg.audioBackend = .tunedCoreAudioWASAPI
+        wasapiCfg.rawKeyFastpath = false
+        let wasapiEnv = wasapiCfg.buildLaunchEnvironment(winePrefix: cfg.bottleRootPath)
+        #expect(wasapiEnv["WINEDLLOVERRIDES"]?.contains("maccoreasio=d") == true)
+        #expect(wasapiEnv["DJMAX_RAW_KEY_FASTPATH"] == "0")
     }
 
     @Test("Auto Optimal mode lowers refresh rate and buffer when macOS Low Power Mode is active")
@@ -75,13 +83,13 @@ struct DJMAXCoreTests {
         #expect(cfg.latencyPreset == .ultraLow)
     }
 
-    @Test("Registry preset registers MacCoreASIO COM driver and Unity Borderless Windowed mode")
+    @Test("Registry preset registers MacCoreASIO COM driver and safe Windowed mode")
     func testRegistryPresetGeneration() {
         let cfg = LauncherConfig(borderlessWindowed: true)
         let reg = BottleManager.buildDJMAXRegistryPreset(config: cfg)
         #expect(reg.contains("DJMAX Mac CoreASIO"))
         #expect(reg.contains("maccoreasio.dll"))
-        #expect(reg.contains("\"Screenmanager Fullscreen mode_h3630240806\"=dword:00000001"))
+        #expect(reg.contains("\"Screenmanager Fullscreen mode_h3630240806\"=dword:00000003"))
         #expect(reg.contains("\"RetinaMode\"=\"n\""))
         #expect(reg.contains("\"KeyboardDelay\"=\"0\""))
         #expect(reg.contains("\"mscoree\"=\"\""))
@@ -137,5 +145,6 @@ struct DJMAXCoreTests {
         #expect(decoded.playMode == .autoOptimal)
         #expect(decoded.targetRefreshRate == 0)
         #expect(decoded.hideOtherAppsOnLaunch == false)
+        #expect(decoded.rawKeyFastpath == true)
     }
 }

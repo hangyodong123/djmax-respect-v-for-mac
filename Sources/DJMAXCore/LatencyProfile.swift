@@ -151,6 +151,7 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
     public var hardwareBGADecoding: Bool
     public var lightweightSteamMode: Bool
     public var hideOtherAppsOnLaunch: Bool
+    public var rawKeyFastpath: Bool
 
     public init(
         playMode: PlayMode = .autoOptimal,
@@ -167,7 +168,8 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
         borderlessWindowed: Bool = true,
         hardwareBGADecoding: Bool = true,
         lightweightSteamMode: Bool = true,
-        hideOtherAppsOnLaunch: Bool = false
+        hideOtherAppsOnLaunch: Bool = false,
+        rawKeyFastpath: Bool = true
     ) {
         self.playMode = playMode
         self.bottleRootPath = bottleRootPath
@@ -184,6 +186,7 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
         self.hardwareBGADecoding = hardwareBGADecoding
         self.lightweightSteamMode = lightweightSteamMode
         self.hideOtherAppsOnLaunch = hideOtherAppsOnLaunch
+        self.rawKeyFastpath = rawKeyFastpath
     }
 
     public init(from decoder: Decoder) throws {
@@ -204,6 +207,7 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
         self.hardwareBGADecoding = try c.decodeIfPresent(Bool.self, forKey: .hardwareBGADecoding) ?? defaults.hardwareBGADecoding
         self.lightweightSteamMode = try c.decodeIfPresent(Bool.self, forKey: .lightweightSteamMode) ?? defaults.lightweightSteamMode
         self.hideOtherAppsOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .hideOtherAppsOnLaunch) ?? false
+        self.rawKeyFastpath = try c.decodeIfPresent(Bool.self, forKey: .rawKeyFastpath) ?? true
     }
 
     /// Automatically configures every underlying audio, display, input, and thermal parameter
@@ -225,6 +229,7 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             self.borderlessWindowed = true
             self.hardwareBGADecoding = true
             self.lightweightSteamMode = true
+            self.rawKeyFastpath = true
         case .extremeJudgment:
             self.engineTrack = .djmaxPatched
             self.audioBackend = .macCoreASIO
@@ -236,6 +241,7 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             self.borderlessWindowed = true
             self.hardwareBGADecoding = true
             self.lightweightSteamMode = true
+            self.rawKeyFastpath = true
         case .ecoBattery:
             self.engineTrack = .djmaxPatched
             self.audioBackend = .macCoreASIO
@@ -247,9 +253,11 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             self.borderlessWindowed = true
             self.hardwareBGADecoding = true
             self.lightweightSteamMode = true
+            self.rawKeyFastpath = true
         case .custom:
             if self.engineTrack == .stockBaseline {
                 self.audioBackend = .tunedCoreAudioWASAPI
+                self.rawKeyFastpath = false
             }
         }
     }
@@ -269,6 +277,18 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
 
     /// Generates all environment variables applied when launching Steam / DJMAX RESPECT V.
     public func buildLaunchEnvironment(winePrefix: String) -> [String: String] {
+        var dllOverrides = [
+            "winemenubuilder.exe=d",
+            "winedbg.exe=d",
+            "mscoree=d",
+            "mshtml=d",
+            "gameoverlayrenderer64=d",
+            "gameoverlayrenderer=d"
+        ]
+        if audioBackend == .tunedCoreAudioWASAPI || engineTrack == .stockBaseline {
+            dllOverrides.append("maccoreasio=d")
+        }
+
         var env: [String: String] = [
             "WINEPREFIX": winePrefix,
             "WINEDEBUG": "-all",
@@ -278,12 +298,12 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
             "DXMT_SHADER_CACHE": "1",
             // Custom patched winecoreaudio.drv / MacCoreASIO / winemac.drv / kernelbase / mfplat hooks
             "DJMAX_AUDIO_PERIOD_FRAMES": String(latencyPreset.audioPeriodFrames),
-            "DJMAX_RAW_KEY_FASTPATH": "1",
+            "DJMAX_RAW_KEY_FASTPATH": (rawKeyFastpath && engineTrack == .djmaxPatched) ? "1" : "0",
             "DJMAX_STEAM_INPROC_GPU": "1",
             "WINE_DO_NOT_CREATE_DXGI_DEVICE_MANAGER": "1",
             // DXMT v0.81 ships as Wine builtin DLLs; disable Mono/Gecko/desktop menu builder/crash popups
             // and Steam Overlay Present() hooks that add frame-pacing jitter in rhythm gameplay.
-            "WINEDLLOVERRIDES": "winemenubuilder.exe=d;winedbg.exe=d;mscoree=d;mshtml=d;gameoverlayrenderer64=d;gameoverlayrenderer=d"
+            "WINEDLLOVERRIDES": dllOverrides.joined(separator: ";")
         ]
         if showMetalHUD {
             env["MTL_HUD_ENABLED"] = "1"

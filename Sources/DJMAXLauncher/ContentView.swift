@@ -70,8 +70,11 @@ final class LauncherViewModel: ObservableObject {
             set: { newTrack in
                 self.config.engineTrack = newTrack
                 if newTrack == .stockBaseline {
-                    // Baseline engine does not ship MacCoreASIO or the custom low-latency CoreAudio patch
+                    // Baseline engine does not ship MacCoreASIO or the custom low-latency CoreAudio/winemac patches
                     self.config.audioBackend = .tunedCoreAudioWASAPI
+                    self.config.rawKeyFastpath = false
+                } else {
+                    self.config.rawKeyFastpath = true
                 }
                 self.config.playMode = .custom
                 self.saveConfig()
@@ -731,9 +734,14 @@ struct ContentView: View {
 
                         Toggle("영문(ABC) 입력기 잠금 & 키 길게 누르기 차단 (한글 채팅 시 해제)", isOn: vm.customBinding(\.lockASCIIInputSource))
 
+                        Toggle("winemac.drv 키 입력 직결 패스트패스 (지연·타이머 병합 차단)", isOn: vm.customBinding(\.rawKeyFastpath))
+                            .disabled(vm.config.engineTrack == .stockBaseline)
+                            .help("일반 키와 좌·우 Shift를 NSApplication 메뉴 탐색 없이 직결하고, 게임 내부의 macOS App Nap과 타이머 병합을 해제합니다.")
+
                         Toggle("XDR/HDR 합성 우회 (dxgi.forceSDR)", isOn: vm.customBinding(\.forceSDR))
 
-                        Toggle("테두리 없는 창모드 고정 (화이트스크린 방지)", isOn: vm.customBinding(\.borderlessWindowed))
+                        Toggle("초기 세팅 시 창모드(Windowed) 안전 고정 (화이트스크린 방지)", isOn: vm.customBinding(\.borderlessWindowed))
+                            .help("Bottle 초기화 또는 'Bottle 레지스트리 재적용' 실행 시 안전한 창모드(Windowed)로 고정합니다. 평소 게임 실행 시에는 인게임 화면 설정을 덮어쓰지 않습니다.")
 
                         Toggle("Apple VideoToolbox 하드웨어 BGA 가속", isOn: vm.customBinding(\.hardwareBGADecoding))
 

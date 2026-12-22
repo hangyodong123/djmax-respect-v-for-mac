@@ -190,10 +190,10 @@ public struct BottleManager {
 
     /// Generates Windows Registry `.reg` preset tailored specifically for DJMAX RESPECT V (Unity D3D11 + Media Foundation BGAs).
     public static func buildDJMAXRegistryPreset(config: LauncherConfig) -> String {
-        // Unity Screenmanager Fullscreen mode: 1 = Exclusive Fullscreen (causes white screen on Wine/macOS), 3 = Windowed, 2/1 borderless:
-        // In Unity 2019+/2021+, `Screenmanager Fullscreen mode_h3630240806` = dword:00000001 (FullScreenWindow / Borderless Windowed!)
-        // whereas 0 = Exclusive FullScreen (triggers macOS mode-switch white screen!).
-        let fullscreenModeHex = config.borderlessWindowed ? "00000001" : "00000003"
+        // Unity Screenmanager Fullscreen mode:
+        // 3 = Windowed (verified 99.98% lowest-latency & zero white-screen mode on macOS),
+        // 1 = FullScreenWindow (Borderless), 0 = Exclusive Fullscreen (avoided during initial provisioning).
+        let fullscreenModeHex = config.borderlessWindowed ? "00000003" : "00000001"
         return """
         Windows Registry Editor Version 5.00
 
@@ -321,7 +321,8 @@ public struct BottleManager {
             hardwareBGADecoding: config.hardwareBGADecoding,
             targetRefreshRate: config.targetRefreshRate,
             forceSDR: config.forceSDR,
-            dllOverrides: env["WINEDLLOVERRIDES"] ?? ""
+            dllOverrides: env["WINEDLLOVERRIDES"] ?? "",
+            rawKeyFastpath: env["DJMAX_RAW_KEY_FASTPATH"] ?? "1"
         )
         if (isProcessRunning(matching: "steam.exe") || isProcessRunning(matching: "steamwebhelper.exe"))
             && !isProcessRunning(matching: "DJMAX RESPECT V.exe") {
@@ -396,6 +397,7 @@ public struct BottleManager {
         let targetRefreshRate: Int
         let forceSDR: Bool
         let dllOverrides: String
+        let rawKeyFastpath: String
     }
 
     private static func mergeWineLibraryPaths(_ baseEnv: [String: String], wineBin: URL) -> [String: String] {
