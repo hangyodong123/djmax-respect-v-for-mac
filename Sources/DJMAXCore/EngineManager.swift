@@ -84,8 +84,9 @@ public struct EngineManager {
     }
 
     /// Ensures DXMT v0.81 is properly overlaid as Wine **builtin** DLLs (`x86_64-windows`, `i386-windows`,
-    /// executable `x86_64-unix/winemetal.so`) inside the active Wine tree and cleans any legacy `system32`
-    /// native copies that would conflict with Wine's builtin loader.
+    /// executable `x86_64-unix/winemetal.so`) inside the active Wine tree AND mirrored into the Bottle's
+    /// `system32`/`syswow64` directories so Windows apps using `LOAD_LIBRARY_SEARCH_SYSTEM32` (like Steam CEF)
+    /// always resolve the builtin DXMT PE stubs cleanly.
     public static func injectDXMTIntoBottle(bottleURL: URL, track: EngineTrack) throws -> [String] {
         var logs: [String] = []
         let fm = FileManager.default
@@ -97,53 +98,80 @@ public struct EngineManager {
             return LauncherPaths.stockDXMTRootURL
         }()
 
-        // Remove any stale native copies from system32 / syswow64 so builtin DXMT loads cleanly
-        for rel in [
-            "drive_c/windows/system32/d3d11.dll",
-            "drive_c/windows/system32/dxgi.dll",
-            "drive_c/windows/system32/winemetal.dll",
-            "drive_c/windows/syswow64/d3d11.dll",
-            "drive_c/windows/syswow64/dxgi.dll"
-        ] {
-            let p = bottleURL.appendingPathComponent(rel)
-            if fm.fileExists(atPath: p.path) {
-                try? fm.removeItem(at: p)
-            }
-        }
-
-        guard fm.fileExists(atPath: dxmtRoot.path) else {
-            logs.append("[DXMT] 로컬 DXMT 디렉토리가 아직 없어 엔진 builtin 오버레이를 건너뜁니다.")
-            return logs
-        }
-
         let wineBin = try resolveActiveWineBinary(for: track)
         let wineLibDir = wineBin.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/wine", isDirectory: true)
         let x64Win = wineLibDir.appendingPathComponent("x86_64-windows", isDirectory: true)
         let i386Win = wineLibDir.appendingPathComponent("i386-windows", isDirectory: true)
         let x64Unix = wineLibDir.appendingPathComponent("x86_64-unix", isDirectory: true)
 
-        for dllName in ["winemetal.dll", "d3d11.dll", "dxgi.dll"] {
-            if let src = findFile(named: dllName, under: dxmtRoot, pathContains: "x86_64-windows") {
-                let dst = x64Win.appendingPathComponent(dllName)
-                try? fm.removeItem(at: dst)
-                try fm.copyItem(at: src, to: dst)
+        if fm.fileExists(atPath: dxmtRoot.path) {
+            for dllName in ["winemetal.dll", "d3d11.dll", "dxgi.dll"] {
+                if let src = findFile(named: dllName, under: dxmtRoot, pathContains: "x86_64-windows") {
+                    let dst = x64Win.appendingPathComponent(dllName)
+                    try? fm.removeItem(at: dst)
+                    try fm.copyItem(at: src, to: dst)
+                }
             }
-        }
-        for dllName in ["d3d11.dll", "dxgi.dll"] {
-            if let src32 = findFile(named: dllName, under: dxmtRoot, pathContains: "i386-windows") {
-                let dst = i386Win.appendingPathComponent(dllName)
-                try? fm.removeItem(at: dst)
-                try fm.copyItem(at: src32, to: dst)
+            for dllName in ["d3d11.dll", "dxgi.dll"] {
+                if let src32 = findFile(named: dllName, under: dxmtRoot, pathContains: "i386-windows") {
+                    let dst = i386Win.appendingPathComponent(dllName)
+                    try? fm.removeItem(at: dst)
+                    try fm.copyItem(at: src32, to: dst)
+                }
             }
+            if let srcSO = findFile(named: "winemetal.so", under: dxmtRoot, pathContains: "x86_64-unix") {
+                let dst = x64Unix.appendingPathComponent("winemetal.so")
+                try? fm.removeItem(at: dst)
+                try fm.copyItem(at: srcSO, to: dst)
+                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dst.path)
+            }
+        } else {
+            logs.append("[DXMT] 로컬 DXMT 디렉토리가 없어 엔진 내장 builtin DLL을 그대로 사용합니다.")
         }
-        if let srcSO = findFile(named: "winemetal.so", under: dxmtRoot, pathContains: "x86_64-unix") {
-            let dst = x64Unix.appendingPathComponent("winemetal.so")
-            try? fm.removeItem(at: dst)
-            try fm.copyItem(at: srcSO, to: dst)
-            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dst.path)
-        }
-        logs.append("[DXMT] Wine builtin 엔진 오버레이 완료 (d3d11/dxgi/winemetal +x)")
+
+        ensureBottleSystem32DXMT(bottleURL: bottleURL, wineBin: wineBin)
+        logs.append("[DXMT] Wine builtin 엔진 오버레이 및 system32/syswow64 동기화 완료 (d3d11/dxgi/winemetal +x)")
         return logs
+    }
+
+    /// Mirrors the active engine's builtin DXMT PE DLLs into `system32` and `syswow64` if missing or stale.
+    public static func ensureBottleSystem32DXMT(bottleURL: URL, wineBin: URL) {
+        let fm = FileManager.default
+        let wineLibDir = wineBin.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib/wine", isDirectory: true)
+        let x64Win = wineLibDir.appendingPathComponent("x86_64-windows", isDirectory: true)
+        let i386Win = wineLibDir.appendingPathComponent("i386-windows", isDirectory: true)
+
+        let sys32 = bottleURL.appendingPathComponent("drive_c/windows/system32", isDirectory: true)
+        let syswow64 = bottleURL.appendingPathComponent("drive_c/windows/syswow64", isDirectory: true)
+
+        if fm.fileExists(atPath: sys32.path) {
+            for dllName in ["winemetal.dll", "d3d11.dll", "dxgi.dll"] {
+                let src = x64Win.appendingPathComponent(dllName)
+                let dst = sys32.appendingPathComponent(dllName)
+                if fm.fileExists(atPath: src.path) {
+                    let srcSize = (try? fm.attributesOfItem(atPath: src.path)[.size] as? NSNumber)?.intValue
+                    let dstSize = (try? fm.attributesOfItem(atPath: dst.path)[.size] as? NSNumber)?.intValue
+                    if !fm.fileExists(atPath: dst.path) || srcSize != dstSize {
+                        try? fm.removeItem(at: dst)
+                        try? fm.copyItem(at: src, to: dst)
+                    }
+                }
+            }
+        }
+        if fm.fileExists(atPath: syswow64.path) {
+            for dllName in ["d3d11.dll", "dxgi.dll"] {
+                let src = i386Win.appendingPathComponent(dllName)
+                let dst = syswow64.appendingPathComponent(dllName)
+                if fm.fileExists(atPath: src.path) {
+                    let srcSize = (try? fm.attributesOfItem(atPath: src.path)[.size] as? NSNumber)?.intValue
+                    let dstSize = (try? fm.attributesOfItem(atPath: dst.path)[.size] as? NSNumber)?.intValue
+                    if !fm.fileExists(atPath: dst.path) || srcSize != dstSize {
+                        try? fm.removeItem(at: dst)
+                        try? fm.copyItem(at: src, to: dst)
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Helpers
