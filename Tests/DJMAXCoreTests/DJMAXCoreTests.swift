@@ -34,7 +34,9 @@ struct DJMAXCoreTests {
         #expect(env["DJMAX_AUDIO_BACKEND"] == nil)
         #expect(env["DJMAX_METAL_MAX_DRAWABLES"] == nil)
         #expect(env["MTL_HUD_ENABLED"] == "1")
-        #expect(env["MTL_HUD_LOGGING_ENABLED"] == "1")
+        #expect(env["MTL_HUD_LOG_ENABLED"] == "1")
+        #expect(env["MTL_HUD_LOG_SHADER_ENABLED"] == "1")
+        #expect(env["MTL_HUD_LOGGING_ENABLED"] == nil)
         #expect(env["GST_PLUGIN_FEATURE_RANK"] == "vtdec_hw:MAX,vtdec:PRIMARY")
         #expect(env["DXMT_SHADER_CACHE"] == "1")
         #expect(env["DXMT_SHADER_CACHE_PATH"] == nil)
@@ -205,5 +207,31 @@ struct DJMAXCoreTests {
 
         // Verify proc_listallpids scans ALL running processes (including user-owned launchd children across full PID table)
         #expect(!BottleManager.matchingProcessIDs(matching: "Finder").isEmpty || !BottleManager.matchingProcessIDs(matching: "Dock").isEmpty)
+    }
+
+    @Test("MetalHUDReportParser extracts p99/p99.9/max, long-frame buckets, and missing-sample integrity from stderr CSV")
+    func testMetalHUDReportParser() {
+        let sampleLog = """
+        metal-HUD: 100,4.17,600.00,4.16,0.72,4.18,0.74,4.17,0.73,17.20,0.95
+        metal-HUD: 120,4.20,601.50,4.15,0.70,4.19,0.75,26.10,1.10,4.17,0.71
+        shader compile pipeline event
+        """
+        let report = MetalHUDReportParser.parse(text: sampleLog)
+        #expect(report != nil)
+        #expect(report?.logLineCount == 2)
+        #expect(report?.collectedSamples == 8)
+        #expect(report?.expectedFrameSpan == 20)
+        #expect(report?.hasMissingSamples == true)
+        #expect(report?.over8_33ms == 2)
+        #expect(report?.over16_67ms == 2)
+        #expect(report?.over25_00ms == 1)
+        #expect(report?.over33_33ms == 0)
+        #expect(report?.intervalMaxMs == 26.10)
+        #expect(report?.shaderCompileLines == 1)
+
+        // Slicing with skipLeadingLines excludes the first menu/loading line
+        let sliced = MetalHUDReportParser.parse(text: sampleLog, skipLeadingLines: 1)
+        #expect(sliced?.logLineCount == 1)
+        #expect(sliced?.collectedSamples == 4)
     }
 }

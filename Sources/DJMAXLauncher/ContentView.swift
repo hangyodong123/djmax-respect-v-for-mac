@@ -292,11 +292,9 @@ final class LauncherViewModel: ObservableObject {
                     if config.engineTrack == .stockBaseline || !config.rawKeyFastpath {
                         activeActivityToken = InputOptimizer.beginLatencyCriticalActivity()
                     }
-                    let prioLogs = BottleManager.boostWineGameProcessPriority()
-                    prioLogs.forEach { appendLog($0) }
-                    let isolator = BottleManager.SteamHelperIsolator(
-                        initialPIDs: BottleManager.matchingProcessIDs(matching: "steamwebhelper.exe")
-                    )
+                    let boost = BottleManager.boostWineGameProcessPriorityDetailed()
+                    boost.logs.forEach { appendLog($0) }
+                    let isolator = BottleManager.SteamHelperIsolator(initialPIDs: boost.isolatedHelperPIDs)
                     await waitForMainWindow(of: directGamePID, maxWaitSeconds: 15)
                     startGameFocusIMELock(gamePID: directGamePID)
                     activateWineProcess(pid: directGamePID)
@@ -345,11 +343,9 @@ final class LauncherViewModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
             if let pid = gamePID {
-                let prioLogs = BottleManager.boostWineGameProcessPriority()
-                prioLogs.forEach { appendLog($0) }
-                let isolator = BottleManager.SteamHelperIsolator(
-                    initialPIDs: BottleManager.matchingProcessIDs(matching: "steamwebhelper.exe")
-                )
+                let boost = BottleManager.boostWineGameProcessPriorityDetailed()
+                boost.logs.forEach { appendLog($0) }
+                let isolator = BottleManager.SteamHelperIsolator(initialPIDs: boost.isolatedHelperPIDs)
                 // Wait briefly until DJMAX actually creates its main game window before activating & hiding other apps,
                 // so the game window reliably rises to the front and stays unobstructed for macOS Direct scanout.
                 await waitForMainWindow(of: pid, maxWaitSeconds: 15)

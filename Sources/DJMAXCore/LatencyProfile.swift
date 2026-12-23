@@ -307,8 +307,9 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
         ]
         if showMetalHUD {
             env["MTL_HUD_ENABLED"] = "1"
-            // Enables Apple's built-in Metal Performance HUD frame-interval logging for `djmax-cli hud-report`
-            env["MTL_HUD_LOGGING_ENABLED"] = "1"
+            // Official Apple Metal Performance HUD logging variables (only enabled in debug HUD mode)
+            env["MTL_HUD_LOG_ENABLED"] = "1"
+            env["MTL_HUD_LOG_SHADER_ENABLED"] = "1"
         }
         if hardwareBGADecoding {
             // Offloads DJMAX BGA video decoding to Apple Silicon's <1W dedicated VideoToolbox media engine.
@@ -359,6 +360,10 @@ public enum LauncherPaths {
 
     public static var restoreJournalURL: URL {
         appSupportURL.appendingPathComponent("restore-journal.json", isDirectory: false)
+    }
+
+    public static var lastHUDLogURL: URL {
+        appSupportURL.appendingPathComponent("last-hud-session.log", isDirectory: false)
     }
 
     public static func loadConfig() -> LauncherConfig {

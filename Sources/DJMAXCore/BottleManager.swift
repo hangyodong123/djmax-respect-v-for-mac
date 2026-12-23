@@ -392,6 +392,15 @@ public struct BottleManager {
         }
         proc.environment = mergedEnv
         proc.qualityOfService = .userInteractive
+        if config.showMetalHUD {
+            // Capture unredacted `metal-HUD:` stderr lines for `djmax-cli hud-report` (macOS unified log redacts values as <private>).
+            let hudLogURL = LauncherPaths.lastHUDLogURL
+            try? FileManager.default.createDirectory(at: hudLogURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: hudLogURL.path, contents: nil)
+            if let fh = try? FileHandle(forWritingTo: hudLogURL) {
+                proc.standardError = fh
+            }
+        }
         try proc.run()
         return proc
     }
@@ -456,9 +465,19 @@ public struct BottleManager {
         let isWineserverTarget = (lowerPattern == "wineserver")
 
         var matches: [Int32] = []
+        var pathBuffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         for i in 0..<actualCount {
             let pid = pids[i]
             guard pid > 0, pid != selfPID else { continue }
+
+            // Fast pre-filter via proc_pidpath() for Wine targets so we skip KERN_PROCARGS2 on ~1000 non-Wine processes
+            if isExeTarget || isWineserverTarget {
+                let pathLen = proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count))
+                if pathLen <= 0 { continue }
+                let execHint = String(decoding: pathBuffer[0..<Int(pathLen)].map { UInt8(bitPattern: $0) }, as: UTF8.self).lowercased()
+                if !execHint.contains("wine") { continue }
+            }
+
             guard let info = processInfo(for: pid) else { continue }
 
             if isExeTarget {
@@ -596,11 +615,17 @@ public struct BottleManager {
         return NativeProcessInfo(execPath: execPath, argv0: argv0, fullCommandLine: parts.joined(separator: " "))
     }
 
+    public struct PriorityBoostResult: Sendable {
+        public let logs: [String]
+        public let isolatedHelperPIDs: [Int32]
+    }
+
     /// Elevates the actual Wine game process (`DJMAX RESPECT V.exe`) and `wineserver` to macOS Tier-0
     /// throughput & latency QoS (`taskpolicy -B -t 0 -l 0 -p <pid>`) while isolating background Steam
     /// Chromium helpers (`steamwebhelper.exe`, never `steam.exe`) onto Apple Silicon E-cores (`-b -t 5 -l 5`).
+    /// Returns both logs and the exact PIDs where E-core isolation actually succeeded (preventing init race).
     @discardableResult
-    public static func boostWineGameProcessPriority() -> [String] {
+    public static func boostWineGameProcessPriorityDetailed() -> PriorityBoostResult {
         var logs: [String] = []
         let targets: [(label: String, pattern: String)] = [
             ("DJMAX RESPECT V.exe", "DJMAX RESPECT V.exe"),
@@ -613,16 +638,21 @@ public struct BottleManager {
                 }
             }
         }
-        var isolatedCount = 0
+        var isolatedPIDs: [Int32] = []
         for pid in matchingProcessIDs(matching: "steamwebhelper.exe") {
             if applyTaskPolicy(arguments: ["-b", "-t", "5", "-l", "5", "-p", String(pid)]) {
-                isolatedCount += 1
+                isolatedPIDs.append(pid)
             }
         }
-        if isolatedCount > 0 {
-            logs.append("[E-코어 격리] steamwebhelper.exe \(isolatedCount)개 프로세스 백그라운드 격리 완료 (steam.exe 통신 유지)")
+        if !isolatedPIDs.isEmpty {
+            logs.append("[E-코어 격리] steamwebhelper.exe \(isolatedPIDs.count)개 프로세스 백그라운드 격리 완료 (steam.exe 통신 유지)")
         }
-        return logs
+        return PriorityBoostResult(logs: logs, isolatedHelperPIDs: isolatedPIDs)
+    }
+
+    @discardableResult
+    public static func boostWineGameProcessPriority() -> [String] {
+        boostWineGameProcessPriorityDetailed().logs
     }
 
     /// Thread-safe helper tracker that remembers already-isolated `steamwebhelper.exe` PIDs
@@ -731,6 +761,124 @@ public struct BottleManager {
             availableBytes: avail,
             totalBytes: total,
             isExternal: !isInternal
+        )
+    }
+}
+
+public struct MetalHUDReport: Sendable, Equatable {
+    public let logLineCount: Int
+    public let collectedSamples: Int
+    public let expectedFrameSpan: Int
+    public let hasMissingSamples: Bool
+    public let averageFPS: Double
+    public let intervalMedianMs: Double
+    public let intervalP95Ms: Double
+    public let intervalP99Ms: Double
+    public let intervalP999Ms: Double
+    public let intervalMaxMs: Double
+    public let over8_33ms: Int
+    public let over16_67ms: Int
+    public let over25_00ms: Int
+    public let over33_33ms: Int
+    public let gpuMedianMs: Double
+    public let gpuP99Ms: Double
+    public let shaderCompileLines: Int
+}
+
+/// Parses Apple's `MTL_HUD_LOG_ENABLED=1` stderr CSV lines:
+/// `metal-HUD: <frame_number>,<bucket_avg_interval_ms>,<memory_mb>[,<frame_interval_ms>,<gpu_ms>...]`
+public struct MetalHUDReportParser {
+    public static func parse(
+        text: String,
+        skipLeadingLines: Int = 0,
+        takeLastLines: Int? = nil
+    ) -> MetalHUDReport? {
+        let allLines = text.split(whereSeparator: \.isNewline).map(String.init)
+        var hudLines: [String] = []
+        var shaderLines = 0
+        for line in allLines {
+            if line.contains("metal-HUD:") {
+                hudLines.append(line)
+            } else if line.localizedCaseInsensitiveContains("shader") &&
+                      (line.localizedCaseInsensitiveContains("compile") || line.localizedCaseInsensitiveContains("pipeline")) {
+                shaderLines += 1
+            }
+        }
+        guard !hudLines.isEmpty else { return nil }
+
+        var sliced = Array(hudLines.dropFirst(max(0, min(skipLeadingLines, hudLines.count))))
+        if let last = takeLastLines, last > 0, sliced.count > last {
+            sliced = Array(sliced.suffix(last))
+        }
+        guard !sliced.isEmpty else { return nil }
+
+        var frameIndices: [Int] = []
+        var intervals: [Double] = []
+        var gpuTimes: [Double] = []
+
+        for line in sliced {
+            guard let markerRange = line.range(of: "metal-HUD:") else { continue }
+            let payload = line[markerRange.upperBound...].trimmingCharacters(in: .whitespaces)
+            let tokens = payload.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard tokens.count >= 3 else { continue }
+            if let frameIdx = Int(tokens[0]) {
+                frameIndices.append(frameIdx)
+            }
+            if tokens.count >= 5 {
+                // Detailed per-frame pairs: (frame_interval_ms, gpu_time_ms)
+                var i = 3
+                while i + 1 < tokens.count {
+                    if let iv = Double(tokens[i]), let gpu = Double(tokens[i + 1]),
+                       iv > 0.0 && iv < 1000.0 && gpu >= 0.0 && gpu < 1000.0 {
+                        intervals.append(iv)
+                        gpuTimes.append(gpu)
+                    }
+                    i += 2
+                }
+            } else if let bucketAvg = Double(tokens[1]), bucketAvg > 0.0 && bucketAvg < 1000.0 {
+                // Fallback when only summary columns are present
+                intervals.append(bucketAvg)
+            }
+        }
+
+        guard !intervals.isEmpty else { return nil }
+        let sortedIv = intervals.sorted()
+        let meanIv = sortedIv.reduce(0, +) / Double(sortedIv.count)
+        let avgFPS = meanIv > 0 ? (1000.0 / meanIv) : 0.0
+
+        func percentile(_ sorted: [Double], _ p: Double) -> Double {
+            guard !sorted.isEmpty else { return 0 }
+            let idx = min(sorted.count - 1, max(0, Int((Double(sorted.count - 1) * p).rounded())))
+            return sorted[idx]
+        }
+
+        let sortedGPU = gpuTimes.sorted()
+        let span: Int = {
+            guard let first = frameIndices.first, let last = frameIndices.last, last >= first else {
+                return intervals.count
+            }
+            return max(last - first, intervals.count)
+        }()
+        let missing = (span > 0) && (Double(intervals.count) < Double(span) * 0.95)
+
+        return MetalHUDReport(
+            logLineCount: sliced.count,
+            collectedSamples: intervals.count,
+            expectedFrameSpan: span,
+            hasMissingSamples: missing,
+            averageFPS: avgFPS,
+            intervalMedianMs: percentile(sortedIv, 0.50),
+            intervalP95Ms: percentile(sortedIv, 0.95),
+            intervalP99Ms: percentile(sortedIv, 0.99),
+            intervalP999Ms: percentile(sortedIv, 0.999),
+            intervalMaxMs: sortedIv.last ?? 0,
+            over8_33ms: sortedIv.filter { $0 > 8.33 }.count,
+            over16_67ms: sortedIv.filter { $0 > 16.67 }.count,
+            over25_00ms: sortedIv.filter { $0 > 25.00 }.count,
+            over33_33ms: sortedIv.filter { $0 > 33.33 }.count,
+            gpuMedianMs: percentile(sortedGPU, 0.50),
+            gpuP99Ms: percentile(sortedGPU, 0.99),
+            shaderCompileLines: shaderLines
         )
     }
 }
