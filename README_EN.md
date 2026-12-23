@@ -45,7 +45,7 @@ Tested during continuous real-world play on Apple Silicon:
 - **Test Machine**: MacBook Pro (Apple M4 Pro, 48GB)
 - **Launcher Settings**: Auto Optimal Mode (64 Samples audio, Unlimited refresh rate, Hide background apps, Do Not Disturb automation)
 - **In-Game Settings**: Windowed `1800 × 1013`, `240 fps`, Anti-Aliasing `Off`, `MacCoreASIO 64`, Input Polling `1000`, `BGA OFF`, Judgment Timing `2`
-- **42-Minute Continuous Session**: Held **239.8 to 240.0 FPS** throughout active play with zero thermal throttling or perceptible frame drops. Verified from 4B SC `100.00% PERFECT PLAY` up to high-density SC 12 to 13 `MAX COMBO`.
+- **42-Minute Continuous Session**: Held **239.8 to 240.0 FPS** throughout active play with zero thermal throttling or perceptible frame drops.
 
 ---
 
