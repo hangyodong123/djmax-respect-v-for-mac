@@ -30,6 +30,7 @@ struct DJMAXCLI {
             var skipLines = 0
             var lastLines: Int? = nil
             var customPath: String? = nil
+            var pidFilter: String? = nil
             let tail = Array(args.dropFirst())
             var i = 0
             while i < tail.count {
@@ -39,11 +40,18 @@ struct DJMAXCLI {
                     lastLines = max(1, v); i += 2
                 } else if tail[i] == "--file", i + 1 < tail.count {
                     customPath = tail[i + 1]; i += 2
+                } else if tail[i] == "--pid", i + 1 < tail.count {
+                    pidFilter = tail[i + 1]; i += 2
                 } else {
                     i += 1
                 }
             }
-            runHUDReport(logPath: customPath ?? LauncherPaths.lastHUDLogURL.path, skipLines: skipLines, lastLines: lastLines)
+            runHUDReport(
+                logPath: customPath ?? LauncherPaths.lastHUDLogURL.path,
+                skipLines: skipLines,
+                lastLines: lastLines,
+                pidFilter: pidFilter
+            )
         default:
             printUsage()
         }
@@ -207,32 +215,54 @@ struct DJMAXCLI {
         }
     }
 
-    private static func runHUDReport(logPath: String, skipLines: Int, lastLines: Int?) {
+    private static func runHUDReport(logPath: String, skipLines: Int, lastLines: Int?, pidFilter: String?) {
         print("====================================================")
         print("  DJMAX Frame Stability Report (Metal HUD stderr)")
         print("====================================================")
         guard FileManager.default.fileExists(atPath: logPath),
               let content = try? String(contentsOfFile: logPath, encoding: .utf8),
-              let report = MetalHUDReportParser.parse(text: content, skipLeadingLines: skipLines, takeLastLines: lastLines) else {
-            print("분석할 Metal HUD 로그가 없습니다 (\(logPath)).")
+              let report = MetalHUDReportParser.parse(
+                text: content,
+                skipLeadingLines: skipLines,
+                takeLastLines: lastLines,
+                pidFilter: pidFilter
+              ) else {
+            print("분석할 유효한 Metal HUD 로그가 없습니다 (\(logPath)).")
             print("사용법: 런처 고급 설정에서 'Metal Performance HUD 오버레이 표시'를 켜고 플레이한 뒤 실행하세요.")
-            print("옵션: djmax-cli hud-report [--skip 앞줄제외] [--last 뒤N줄] [--file 경로]")
+            print("옵션: djmax-cli hud-report [--skip 앞줄제외] [--last 뒤N줄] [--pid PID] [--file 경로]")
             return
         }
 
-        print(String(format: "  • 수집 로그 / 샘플   : %d줄 · %d프레임 (프레임 구간 약 %d)",
-                     report.logLineCount, report.collectedSamples, report.expectedFrameSpan))
-        print(String(format: "  • 로그 무결성        : %@",
-                     report.hasMissingSamples ? "일부 샘플 누락 감지됨 (Metal HUD 자체 샘플링 특성)" : "정상 범위"))
-        print(String(format: "  • 평균 FPS           : %.2f FPS", report.averageFPS))
-        print(String(format: "  • 프레임 간격 분포   : 중앙값 %.2fms · p95 %.2fms · p99 %.2fms · p99.9 %.2fms · 최대 %.2fms",
-                     report.intervalMedianMs, report.intervalP95Ms, report.intervalP99Ms, report.intervalP999Ms, report.intervalMaxMs))
-        print("  • 긴 프레임 이벤트   : >8.33ms \(report.over8_33ms)회 · >16.67ms \(report.over16_67ms)회 · >25.00ms \(report.over25_00ms)회 · >33.33ms \(report.over33_33ms)회")
-        if report.gpuMedianMs > 0 || report.gpuP99Ms > 0 {
-            print(String(format: "  • GPU 렌더 시간      : 중앙값 %.2fms · p99 %.2fms", report.gpuMedianMs, report.gpuP99Ms))
+        let holePct = report.expectedFrameSpan > 0
+            ? (Double(report.missingFrameHoles) / Double(report.expectedFrameSpan) * 100.0)
+            : 0.0
+        let p999Text = report.intervalP999Ms.map { String(format: "%.2fms", $0) } ?? "표본 부족 (<1000)"
+
+        print(String(format: "  • 수집 로그 / 표본   : 유효 %d/%d줄 · 관측 %d / 번호 범위 %d",
+                     report.validLineCount, report.logLineCount, report.collectedSamples, report.expectedFrameSpan))
+        if report.hasMissingSamples {
+            print(String(format: "  • 로그 무결성        : 번호 공백 %d개 (%.2f%%, Metal HUD 로깅 누락 가능성 · 화면 드랍과 다름)",
+                         report.missingFrameHoles, holePct))
+        } else {
+            print("  • 로그 무결성        : 번호 공백 0개 (연속 정상)")
         }
-        if report.shaderCompileLines > 0 {
-            print("  • 셰이더 컴파일 로그 : \(report.shaderCompileLines)건 감지됨")
+        if report.malformedLineCount > 0 || report.sequenceAnomalyCount > 0 || report.hasMixedPIDs {
+            var warnings: [String] = []
+            if report.malformedLineCount > 0 { warnings.append("손상·헤더전용 줄 \(report.malformedLineCount)개 제외") }
+            if report.sequenceAnomalyCount > 0 { warnings.append("프레임 번호 역행·중복 \(report.sequenceAnomalyCount)회") }
+            if report.hasMixedPIDs { warnings.append("복수 PID 혼입 (\(report.detectedPIDs.joined(separator: ", "))) -> --pid 지정 권장") }
+            print("  • 무결성 경고        : \(warnings.joined(separator: " · "))")
+        }
+        print(String(format: "  • 평균 FPS           : %.2f FPS", report.averageFPS))
+        print(String(format: "  • 프레임 간격 분포   : p50 %.2fms · p95 %.2fms · p99 %.2fms · p99.9 %@ · 최대 %.2fms",
+                     report.intervalMedianMs, report.intervalP95Ms, report.intervalP99Ms, p999Text, report.intervalMaxMs))
+        print("  • 긴 프레임 이벤트   : >8.33ms \(report.over8_33ms)회 · >12.50ms \(report.over12_50ms)회 · ≥16.67ms \(report.atLeast16_67ms)회 (>16.67ms \(report.over16_67ms)회) · >25.00ms \(report.over25_00ms)회 · >33.33ms \(report.over33_33ms)회")
+        print("  • ≥16.67ms 최장 연속 : \(report.longestConsecutive16_67ms)프레임")
+        if report.gpuMedianMs > 0 || report.gpuP99Ms > 0 {
+            print(String(format: "  • GPU 렌더 시간      : p50 %.2fms · p99 %.2fms", report.gpuMedianMs, report.gpuP99Ms))
+        }
+        if report.sessionShaderCompileLines > 0 {
+            print("  • 세션 전체 셰이더   : 컴파일·파이프라인 로그 \(report.sessionShaderCompileLines)건 (슬라이스 외 전체 세션 기준)")
         }
     }
 
@@ -241,7 +271,7 @@ struct DJMAXCLI {
         사용법: djmax-cli <명령>
           doctor          엔진·CoreAudio 레이턴시·SSD 여유 공간·손쉬운 사용 키 통합 진단
           audio-probe     현재 맥북 오디오 출력 지연시간(ms) 정밀 측정
-          hud-report      Metal HUD stderr 로그 분석 (--skip N --last N --file PATH)
+          hud-report      Metal HUD stderr 로그 분석 (--skip N --last N --pid PID --file PATH)
           init-bottle     디제이맥스 전용 Wine Bottle + DXMT + ASIO/창모드 레지스트리 생성
           install-steam   Bottle 내부에 정품 Windows Steam 설치 (Wi-Fi 권장)
           launch          저지연 부스터 적용 후 DJMAX RESPECT V 실행 (--steam-only 지원)

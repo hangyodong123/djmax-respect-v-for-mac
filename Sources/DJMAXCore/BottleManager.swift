@@ -767,41 +767,73 @@ public struct BottleManager {
 
 public struct MetalHUDReport: Sendable, Equatable {
     public let logLineCount: Int
+    public let validLineCount: Int
+    public let malformedLineCount: Int
+    public let sequenceAnomalyCount: Int
+    public let detectedPIDs: [String]
+    public let hasMixedPIDs: Bool
     public let collectedSamples: Int
+    public let missingFrameHoles: Int
     public let expectedFrameSpan: Int
     public let hasMissingSamples: Bool
     public let averageFPS: Double
     public let intervalMedianMs: Double
     public let intervalP95Ms: Double
     public let intervalP99Ms: Double
-    public let intervalP999Ms: Double
+    public let intervalP999Ms: Double?
     public let intervalMaxMs: Double
     public let over8_33ms: Int
+    public let over12_50ms: Int
+    public let atLeast16_67ms: Int
     public let over16_67ms: Int
     public let over25_00ms: Int
     public let over33_33ms: Int
+    public let longestConsecutive16_67ms: Int
     public let gpuMedianMs: Double
     public let gpuP99Ms: Double
-    public let shaderCompileLines: Int
+    public let sessionShaderCompileLines: Int
 }
 
-/// Parses Apple's `MTL_HUD_LOG_ENABLED=1` stderr CSV lines:
-/// `metal-HUD: <frame_number>,<bucket_avg_interval_ms>,<memory_mb>[,<frame_interval_ms>,<gpu_ms>...]`
+/// Parses Apple's `MTL_HUD_LOG_ENABLED=1` stderr CSV lines strictly per Apple's documented format:
+/// `metal-HUD: <start_frame_number>,<gpu_memory_mb>,<process_memory_mb>,<present_interval_ms>,<gpu_time_ms>[,...]`
+/// Header-only or malformed lines are never treated as frame intervals, and frame sequence gaps
+/// are computed per stream via `next_start - (prev_start + prev_pair_count)`.
 public struct MetalHUDReportParser {
+    private static func extractPIDLabel(from prefix: Substring) -> String {
+        // Matches typical stderr/unified-log prefix like `[12345:67890]`
+        guard let openBracket = prefix.lastIndex(of: "["),
+              let closeBracket = prefix[openBracket...].firstIndex(of: "]") else {
+            return "unknown"
+        }
+        let inside = prefix[prefix.index(after: openBracket)..<closeBracket]
+        let parts = inside.split(separator: ":")
+        if parts.count == 2, parts[0].allSatisfy(\.isNumber), parts[1].allSatisfy(\.isNumber) {
+            return String(parts[0])
+        }
+        return "unknown"
+    }
+
     public static func parse(
         text: String,
         skipLeadingLines: Int = 0,
-        takeLastLines: Int? = nil
+        takeLastLines: Int? = nil,
+        pidFilter: String? = nil
     ) -> MetalHUDReport? {
         let allLines = text.split(whereSeparator: \.isNewline).map(String.init)
-        var hudLines: [String] = []
-        var shaderLines = 0
+        var hudLines: [(pid: String, payload: String)] = []
+        var sessionShaderLines = 0
+
         for line in allLines {
-            if line.contains("metal-HUD:") {
-                hudLines.append(line)
+            if let markerRange = line.range(of: "metal-HUD:") {
+                let pid = extractPIDLabel(from: line[..<markerRange.lowerBound])
+                if let filter = pidFilter, !filter.isEmpty, pid != filter {
+                    continue
+                }
+                let payload = line[markerRange.upperBound...].trimmingCharacters(in: .whitespaces)
+                hudLines.append((pid: pid, payload: payload))
             } else if line.localizedCaseInsensitiveContains("shader") &&
                       (line.localizedCaseInsensitiveContains("compile") || line.localizedCaseInsensitiveContains("pipeline")) {
-                shaderLines += 1
+                sessionShaderLines += 1
             }
         }
         guard !hudLines.isEmpty else { return nil }
@@ -812,32 +844,88 @@ public struct MetalHUDReportParser {
         }
         guard !sliced.isEmpty else { return nil }
 
-        var frameIndices: [Int] = []
+        var detectedPIDSet = Set<String>()
+        var previousEndByPID: [String: Int] = [:]
+        var consecutiveRunByPID: [String: (lastPos: Int, run: Int)] = [:]
+
+        var validLineCount = 0
+        var malformedLineCount = 0
+        var sequenceAnomalyCount = 0
+        var missingFrameHoles = 0
+        var longestConsecutive16_67ms = 0
+
         var intervals: [Double] = []
         var gpuTimes: [Double] = []
 
-        for line in sliced {
-            guard let markerRange = line.range(of: "metal-HUD:") else { continue }
-            let payload = line[markerRange.upperBound...].trimmingCharacters(in: .whitespaces)
-            let tokens = payload.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            guard tokens.count >= 3 else { continue }
-            if let frameIdx = Int(tokens[0]) {
-                frameIndices.append(frameIdx)
+        for entry in sliced {
+            detectedPIDSet.insert(entry.pid)
+            let tokens = entry.payload.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            // Official Apple HUD CSV format requires:
+            // start_frame (0), gpu_mem_mb (1), proc_mem_mb (2), followed by one or more (present_ms, gpu_ms) pairs.
+            guard tokens.count >= 5,
+                  (tokens.count - 3) % 2 == 0,
+                  let startFrame = Int(tokens[0]), startFrame >= 0,
+                  let gpuMem = Double(tokens[1]), gpuMem.isFinite, gpuMem >= 0,
+                  let procMem = Double(tokens[2]), procMem.isFinite, procMem >= 0 else {
+                malformedLineCount += 1
+                previousEndByPID[entry.pid] = nil
+                continue
             }
-            if tokens.count >= 5 {
-                // Detailed per-frame pairs: (frame_interval_ms, gpu_time_ms)
-                var i = 3
-                while i + 1 < tokens.count {
-                    if let iv = Double(tokens[i]), let gpu = Double(tokens[i + 1]),
-                       iv > 0.0 && iv < 1000.0 && gpu >= 0.0 && gpu < 1000.0 {
-                        intervals.append(iv)
-                        gpuTimes.append(gpu)
-                    }
-                    i += 2
+
+            let pairCount = (tokens.count - 3) / 2
+            var parsedPairs: [(present: Double, gpu: Double)] = []
+            parsedPairs.reserveCapacity(pairCount)
+            var lineValid = true
+            var i = 3
+            while i + 1 < tokens.count {
+                guard let iv = Double(tokens[i]), iv.isFinite, iv > 0.0, iv < 1000.0,
+                      let gpu = Double(tokens[i + 1]), gpu.isFinite, gpu >= 0.0, gpu < 1000.0 else {
+                    lineValid = false
+                    break
                 }
-            } else if let bucketAvg = Double(tokens[1]), bucketAvg > 0.0 && bucketAvg < 1000.0 {
-                // Fallback when only summary columns are present
-                intervals.append(bucketAvg)
+                parsedPairs.append((present: iv, gpu: gpu))
+                i += 2
+            }
+
+            guard lineValid, parsedPairs.count == pairCount else {
+                malformedLineCount += 1
+                previousEndByPID[entry.pid] = nil
+                continue
+            }
+
+            validLineCount += 1
+            if let prevEnd = previousEndByPID[entry.pid] {
+                let delta = startFrame - prevEnd
+                if delta > 0 {
+                    missingFrameHoles += delta
+                } else if delta < 0 {
+                    sequenceAnomalyCount += 1
+                }
+            }
+            previousEndByPID[entry.pid] = startFrame + pairCount
+
+            var streakState = consecutiveRunByPID[entry.pid]
+            for (offset, pair) in parsedPairs.enumerated() {
+                intervals.append(pair.present)
+                gpuTimes.append(pair.gpu)
+
+                let framePos = startFrame + offset
+                var currentRun = 0
+                if let prev = streakState, prev.lastPos + 1 == framePos {
+                    currentRun = prev.run
+                }
+                if pair.present >= 16.67 {
+                    currentRun += 1
+                    if currentRun > longestConsecutive16_67ms {
+                        longestConsecutive16_67ms = currentRun
+                    }
+                } else {
+                    currentRun = 0
+                }
+                streakState = (lastPos: framePos, run: currentRun)
+            }
+            if let streakState {
+                consecutiveRunByPID[entry.pid] = streakState
             }
         }
 
@@ -846,39 +934,45 @@ public struct MetalHUDReportParser {
         let meanIv = sortedIv.reduce(0, +) / Double(sortedIv.count)
         let avgFPS = meanIv > 0 ? (1000.0 / meanIv) : 0.0
 
-        func percentile(_ sorted: [Double], _ p: Double) -> Double {
+        // Nearest-rank quantile matching hud_check.py (`sorted[ceil(q * N) - 1]`)
+        func quantile(_ sorted: [Double], _ q: Double) -> Double {
             guard !sorted.isEmpty else { return 0 }
-            let idx = min(sorted.count - 1, max(0, Int((Double(sorted.count - 1) * p).rounded())))
+            let idx = min(sorted.count - 1, max(0, Int(ceil(q * Double(sorted.count))) - 1))
             return sorted[idx]
         }
 
         let sortedGPU = gpuTimes.sorted()
-        let span: Int = {
-            guard let first = frameIndices.first, let last = frameIndices.last, last >= first else {
-                return intervals.count
-            }
-            return max(last - first, intervals.count)
-        }()
-        let missing = (span > 0) && (Double(intervals.count) < Double(span) * 0.95)
+        let expectedSpan = intervals.count + missingFrameHoles
+        let p999: Double? = sortedIv.count >= 1000 ? quantile(sortedIv, 0.999) : nil
+        let sortedPIDs = detectedPIDSet.sorted()
 
         return MetalHUDReport(
             logLineCount: sliced.count,
+            validLineCount: validLineCount,
+            malformedLineCount: malformedLineCount,
+            sequenceAnomalyCount: sequenceAnomalyCount,
+            detectedPIDs: sortedPIDs,
+            hasMixedPIDs: sortedPIDs.count > 1,
             collectedSamples: intervals.count,
-            expectedFrameSpan: span,
-            hasMissingSamples: missing,
+            missingFrameHoles: missingFrameHoles,
+            expectedFrameSpan: expectedSpan,
+            hasMissingSamples: missingFrameHoles > 0,
             averageFPS: avgFPS,
-            intervalMedianMs: percentile(sortedIv, 0.50),
-            intervalP95Ms: percentile(sortedIv, 0.95),
-            intervalP99Ms: percentile(sortedIv, 0.99),
-            intervalP999Ms: percentile(sortedIv, 0.999),
+            intervalMedianMs: quantile(sortedIv, 0.50),
+            intervalP95Ms: quantile(sortedIv, 0.95),
+            intervalP99Ms: quantile(sortedIv, 0.99),
+            intervalP999Ms: p999,
             intervalMaxMs: sortedIv.last ?? 0,
             over8_33ms: sortedIv.filter { $0 > 8.33 }.count,
+            over12_50ms: sortedIv.filter { $0 > 12.50 }.count,
+            atLeast16_67ms: sortedIv.filter { $0 >= 16.67 }.count,
             over16_67ms: sortedIv.filter { $0 > 16.67 }.count,
             over25_00ms: sortedIv.filter { $0 > 25.00 }.count,
             over33_33ms: sortedIv.filter { $0 > 33.33 }.count,
-            gpuMedianMs: percentile(sortedGPU, 0.50),
-            gpuP99Ms: percentile(sortedGPU, 0.99),
-            shaderCompileLines: shaderLines
+            longestConsecutive16_67ms: longestConsecutive16_67ms,
+            gpuMedianMs: quantile(sortedGPU, 0.50),
+            gpuP99Ms: quantile(sortedGPU, 0.99),
+            sessionShaderCompileLines: sessionShaderLines
         )
     }
 }

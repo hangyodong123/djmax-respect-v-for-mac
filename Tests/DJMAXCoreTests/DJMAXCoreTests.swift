@@ -209,29 +209,48 @@ struct DJMAXCoreTests {
         #expect(!BottleManager.matchingProcessIDs(matching: "Finder").isEmpty || !BottleManager.matchingProcessIDs(matching: "Dock").isEmpty)
     }
 
-    @Test("MetalHUDReportParser extracts p99/p99.9/max, long-frame buckets, and missing-sample integrity from stderr CSV")
+    @Test("MetalHUDReportParser checks adjacent frame holes, rejects header-only memory values, and tracks streaks")
     func testMetalHUDReportParser() {
-        let sampleLog = """
-        metal-HUD: 100,4.17,600.00,4.16,0.72,4.18,0.74,4.17,0.73,17.20,0.95
-        metal-HUD: 120,4.20,601.50,4.15,0.70,4.19,0.75,26.10,1.10,4.17,0.71
+        // Line 1: frames 100..103 (4 pairs) -> next expected = 104
+        // Line 2: header-only (512 MB GPU memory must NEVER be misread as 512ms interval!)
+        // Line 3: frames 120..123 (4 pairs) -> after malformed line, valid samples only
+        let sampleWithMalformed = """
+        metal-HUD: 100,512.00,600.00,4.16,0.72,4.18,0.74,16.67,0.73,17.20,0.95
+        metal-HUD: 104,512.00,600.00
+        metal-HUD: 120,512.00,601.50,4.15,0.70,4.19,0.75,26.10,1.10,4.17,0.71
         shader compile pipeline event
         """
-        let report = MetalHUDReportParser.parse(text: sampleLog)
-        #expect(report != nil)
-        #expect(report?.logLineCount == 2)
-        #expect(report?.collectedSamples == 8)
-        #expect(report?.expectedFrameSpan == 20)
-        #expect(report?.hasMissingSamples == true)
-        #expect(report?.over8_33ms == 2)
-        #expect(report?.over16_67ms == 2)
-        #expect(report?.over25_00ms == 1)
-        #expect(report?.over33_33ms == 0)
-        #expect(report?.intervalMaxMs == 26.10)
-        #expect(report?.shaderCompileLines == 1)
+        let malformedReport = MetalHUDReportParser.parse(text: sampleWithMalformed)
+        #expect(malformedReport != nil)
+        #expect(malformedReport?.validLineCount == 2)
+        #expect(malformedReport?.malformedLineCount == 1)
+        #expect(malformedReport?.collectedSamples == 8)
+        #expect(malformedReport?.intervalMaxMs == 26.10) // 512.00 MB NOT counted as interval!
+        #expect(malformedReport?.intervalP999Ms == nil)  // < 1000 samples -> insufficient for p99.9
+        #expect(malformedReport?.atLeast16_67ms == 3)
+        #expect(malformedReport?.over16_67ms == 2)
+        #expect(malformedReport?.longestConsecutive16_67ms == 2)
+        #expect(malformedReport?.sessionShaderCompileLines == 1)
 
-        // Slicing with skipLeadingLines excludes the first menu/loading line
-        let sliced = MetalHUDReportParser.parse(text: sampleLog, skipLeadingLines: 1)
+        // Adjacent-line hole test: Line 1 = frames 100..103 (4 pairs, ends at 104), Line 2 starts at 107 -> 3 missing holes, span = 11
+        let sampleWithHole = """
+        metal-HUD: 100,8.50,194.39,8.33,0.04,8.33,0.04,8.33,0.04,8.33,0.04
+        metal-HUD: 107,8.50,194.39,8.33,0.04,13.00,0.05,8.33,0.04,8.33,0.04
+        """
+        let holeReport = MetalHUDReportParser.parse(text: sampleWithHole)
+        #expect(holeReport?.collectedSamples == 8)
+        #expect(holeReport?.missingFrameHoles == 3)
+        #expect(holeReport?.expectedFrameSpan == 11)
+        #expect(holeReport?.hasMissingSamples == true)
+        #expect(holeReport?.over12_50ms == 1)
+
+        // Header-only log returns nil (never fabricates intervals from memory MB)
+        #expect(MetalHUDReportParser.parse(text: "metal-HUD: 10,512.00,1024.00\n") == nil)
+
+        // Slicing with skipLeadingLines excludes the first line
+        let sliced = MetalHUDReportParser.parse(text: sampleWithHole, skipLeadingLines: 1)
         #expect(sliced?.logLineCount == 1)
         #expect(sliced?.collectedSamples == 4)
+        #expect(sliced?.missingFrameHoles == 0)
     }
 }
