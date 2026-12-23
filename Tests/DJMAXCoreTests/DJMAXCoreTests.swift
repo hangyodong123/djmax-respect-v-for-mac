@@ -24,6 +24,11 @@ struct DJMAXCoreTests {
 
         #expect(cfg.buildDXMTConfigString() == "dxgi.forceSDR=True;d3d11.preferredMaxFrameRate=120")
 
+        var unlimitedCfg = cfg
+        unlimitedCfg.targetRefreshRate = 0
+        unlimitedCfg.forceSDR = false
+        #expect(unlimitedCfg.buildDXMTConfigString() == "dxgi.forceSDR=False;d3d11.preferredMaxFrameRate=0")
+
         let env = cfg.buildLaunchEnvironment(winePrefix: cfg.bottleRootPath)
         #expect(env["WINEESYNC"] == "1")
         #expect(env["WINEMSYNC"] == "1")

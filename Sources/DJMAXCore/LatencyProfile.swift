@@ -262,17 +262,13 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
         }
     }
 
-    /// Generates the real `DXMT_CONFIG` string understood by 3Shain/dxmt (plus custom patched keys).
+    /// Generates the real `DXMT_CONFIG` string understood by 3Shain/dxmt.
+    /// Always emits both keys explicitly (including `0` / `False`) so the environment variable
+    /// reliably overrides any stale `dxmt.conf` remaining in the bottle or game directory.
     public func buildDXMTConfigString() -> String {
-        var pairs: [String] = []
-        if forceSDR {
-            // Prevents XDR/HDR compositing lag & white-screen switches on MacBook Pro displays
-            pairs.append("dxgi.forceSDR=True")
-        }
-        if targetRefreshRate > 0 {
-            pairs.append("d3d11.preferredMaxFrameRate=\(targetRefreshRate)")
-        }
-        return pairs.joined(separator: ";")
+        let sdr = forceSDR ? "True" : "False"
+        let fps = max(0, targetRefreshRate)
+        return "dxgi.forceSDR=\(sdr);d3d11.preferredMaxFrameRate=\(fps)"
     }
 
     /// Generates all environment variables applied when launching Steam / DJMAX RESPECT V.
