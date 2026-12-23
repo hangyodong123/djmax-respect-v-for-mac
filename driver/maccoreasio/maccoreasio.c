@@ -208,8 +208,10 @@ static uint32_t get_env_preferred_frames(void) {
 static uint64_t now_nanoseconds(LARGE_INTEGER freq) {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
-    if (freq.QuadPart <= 0) return 0;
-    return (uint64_t)((now.QuadPart * 1000000000ULL) / (uint64_t)freq.QuadPart);
+    if (freq.QuadPart <= 0 || now.QuadPart <= 0) return 0;
+    /* Use 128-bit arithmetic: at QPF=10MHz, (now * 1e9) overflows uint64_t after only 30.7 min of uptime! */
+    unsigned __int128 ns = ((unsigned __int128)(uint64_t)now.QuadPart * 1000000000ULL) / (uint64_t)freq.QuadPart;
+    return (uint64_t)ns;
 }
 
 static void split_u64(uint64_t v, unsigned long *hi, unsigned long *lo) {

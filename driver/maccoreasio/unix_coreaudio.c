@@ -415,7 +415,9 @@ static NTSTATUS unix_wait_cycle(void *args) {
         }
         dispatch_time_t dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeout_ms * 1000000LL);
         if (dispatch_semaphore_wait(g_ctx.cycle_sem, dl) != 0) {
-            break; /* Timeout guard so stop/reconfig never deadlocks */
+            /* Do NOT break and over-pump the ring buffer during transient CoreAudio pauses (e.g. earphone hot-plug);
+               loop back so `running == 0` still exits cleanly within timeout_ms without desyncing FMOD's clock. */
+            continue;
         }
     }
 

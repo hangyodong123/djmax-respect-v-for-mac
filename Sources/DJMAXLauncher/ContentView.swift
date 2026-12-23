@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CoreGraphics
 import DJMAXCore
 
 @MainActor
@@ -294,6 +295,9 @@ final class LauncherViewModel: ObservableObject {
                 let isolator = BottleManager.SteamHelperIsolator(
                     initialPIDs: BottleManager.matchingProcessIDs(matching: "steamwebhelper.exe")
                 )
+                // Wait briefly until DJMAX actually creates its main game window before activating & hiding other apps,
+                // so the game window reliably rises to the front and stays unobstructed for macOS Direct scanout.
+                await waitForMainWindow(of: pid, maxWaitSeconds: 15)
                 activateWineProcess(pid: pid)
                 if config.hideOtherAppsOnLaunch {
                     hideBackgroundAppsForGameplay()
@@ -339,6 +343,35 @@ final class LauncherViewModel: ObservableObject {
         let ms = String(format: "%.2fms", (Double(frames) / 48_000.0) * 1000.0)
         let hz = preview.targetRefreshRate > 0 ? "\(preview.targetRefreshRate)Hz" : "무제한"
         return "\(frames) Samples (\(ms)) · \(hz) 직결"
+    }
+
+    private func waitForMainWindow(of pid: Int32, maxWaitSeconds: Int) async {
+        let attempts = max(1, maxWaitSeconds * 2)
+        for _ in 0..<attempts {
+            if hasVisibleMainWindow(for: pid) {
+                return
+            }
+            if !BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+    }
+
+    private func hasVisibleMainWindow(for pid: Int32) -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return false
+        }
+        for w in list {
+            guard let ownerPID = w["kCGWindowOwnerPID"] as? Int32, ownerPID == pid,
+                  let layer = w["kCGWindowLayer"] as? Int, layer == 0,
+                  let bounds = w["kCGWindowBounds"] as? [String: Any],
+                  let width = bounds["Width"] as? Double, width >= 640 else {
+                continue
+            }
+            return true
+        }
+        return false
     }
 
     private func activateWineProcess(pid: Int32) {
