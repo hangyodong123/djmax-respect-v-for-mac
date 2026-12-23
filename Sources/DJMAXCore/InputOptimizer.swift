@@ -1,5 +1,6 @@
 import Foundation
 import Carbon
+import Darwin
 
 public struct InputSourceSnapshot: Codable, Sendable, Equatable {
     public let previousInputSourceID: String?
@@ -187,6 +188,40 @@ public struct InputOptimizer {
         }
     }
 
+    /// Runs `/usr/bin/shortcuts run <name>` via `posix_spawn` using exact UTF-8 NFC bytes.
+    /// IMPORTANT: `Foundation.Process` converts every argument via `NSString.fileSystemRepresentation` (HFS+ NFD),
+    /// which decomposes Hangul jamo and causes Apple's `BackgroundShortcutRunner` to fail with
+    /// "단축어를 찾을 수 없음" (`exit 1`)! Using `posix_spawn` with NFC preserves exact Hangul bytes.
+    private static func spawnShortcutsRunNFC(name: String) -> Int32 {
+        let cliPath = "/usr/bin/shortcuts"
+        let nfcName = name.precomposedStringWithCanonicalMapping
+        var fileActions: posix_spawn_file_actions_t? = nil
+        posix_spawn_file_actions_init(&fileActions)
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+        posix_spawn_file_actions_addopen(&fileActions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0)
+        posix_spawn_file_actions_addopen(&fileActions, STDERR_FILENO, "/dev/null", O_WRONLY, 0)
+
+        let argvStrings = [cliPath, "run", nfcName]
+        var cArgs: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) }
+        cArgs.append(nil)
+        defer {
+            for ptr in cArgs where ptr != nil { free(ptr) }
+        }
+
+        var pid: pid_t = 0
+        let spawnErr = posix_spawn(&pid, cliPath, &fileActions, nil, &cArgs, environ)
+        guard spawnErr == 0 else {
+            return -spawnErr
+        }
+
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
+        if (status & 0x7f) == 0 {
+            return (status >> 8) & 0xff
+        }
+        return -1
+    }
+
     /// Runs the official macOS Shortcuts CLI to enable or disable Do Not Disturb during gameplay.
     /// Gracefully skips without throwing if the user has not created the shortcut yet.
     @discardableResult
@@ -201,25 +236,15 @@ public struct InputOptimizer {
             )
         }
 
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
-        proc.arguments = ["run", targetName]
-        proc.standardOutput = FileHandle.nullDevice
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            if proc.terminationStatus == 0 {
-                return (
-                    true,
-                    enable
-                        ? "[Focus] 단축어 '\(targetName)' 실행 완료 (게임 중 알림 배너 차단)"
-                        : "[Focus] 단축어 '\(targetName)' 실행 완료 (방해 금지 모드 해제)"
-                )
-            }
-            return (false, "[Focus] 단축어 '\(targetName)' 실행 실패 (코드 \(proc.terminationStatus))")
-        } catch {
-            return (false, "[Focus] 단축어 '\(targetName)' 실행 오류: \(error.localizedDescription)")
+        let code = spawnShortcutsRunNFC(name: targetName)
+        if code == 0 {
+            return (
+                true,
+                enable
+                    ? "[Focus] 단축어 '\(targetName)' 실행 완료 (게임 중 알림 배너 차단)"
+                    : "[Focus] 단축어 '\(targetName)' 실행 완료 (방해 금지 모드 해제)"
+            )
         }
+        return (false, "[Focus] 단축어 '\(targetName)' 실행 실패 (코드 \(code))")
     }
 }
