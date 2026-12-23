@@ -56,6 +56,7 @@ public enum EngineManagerError: LocalizedError {
     case installerScriptMissing(String)
     case commandFailed(Int32, String)
     case downloadFailed(String)
+    case checksumUnavailable(String)
     case checksumMismatch(expected: String, actual: String)
     case rosettaRequired
 
@@ -69,6 +70,8 @@ public enum EngineManagerError: LocalizedError {
             return "명령 실행 실패 (종료 코드 \(code)): \(output)"
         case .downloadFailed(let detail):
             return "엔진 다운로드 실패: \(detail)"
+        case .checksumUnavailable(let url):
+            return "릴리즈 SHA-256 무결성 검증 파일을 가져오지 못해 안전을 위해 설치를 중단했습니다 (\(url)). 네트워크 상태를 확인한 뒤 다시 시도해 주세요."
         case .checksumMismatch(let expected, let actual):
             return "다운로드 파일 무결성 검증 실패 (SHA-256 불일치: 예상 \(expected.prefix(12))..., 실제 \(actual.prefix(12))...)"
         case .rosettaRequired:
@@ -255,17 +258,18 @@ public struct EngineManager {
         try fm.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
 
         progress(EngineInstallProgress(phase: "릴리즈 무결성 정보 확인 중...", fraction: 0.05))
-        let expectedSHA: String? = await {
+        let expectedSHA: String = try await {
             var req = URLRequest(url: release.checksumURL)
             req.timeoutInterval = 20
             req.setValue("DJMAX-Mac-Launcher/0.1", forHTTPHeaderField: "User-Agent")
             guard let (data, resp) = try? await URLSession.shared.data(for: req),
                   let http = resp as? HTTPURLResponse,
                   (200...299).contains(http.statusCode),
-                  let text = String(data: data, encoding: .utf8) else {
-                return nil
+                  let text = String(data: data, encoding: .utf8),
+                  let parsed = PrebuiltEngineRelease.parseSHA256Checksum(from: text) else {
+                throw EngineManagerError.checksumUnavailable(release.checksumURL.absoluteString)
             }
-            return PrebuiltEngineRelease.parseSHA256Checksum(from: text)
+            return parsed
         }()
 
         let archiveName = release.archiveURL.lastPathComponent
@@ -273,7 +277,7 @@ public struct EngineManager {
         let partFile = downloadsDir.appendingPathComponent("\(archiveName).part")
 
         var needsDownload = true
-        if fm.fileExists(atPath: archiveFile.path), let expectedSHA {
+        if fm.fileExists(atPath: archiveFile.path) {
             if let existingSHA = try? sha256Hex(of: archiveFile), existingSHA == expectedSHA {
                 needsDownload = false
                 logs.append("[엔진] 검증된 캐시 파일 재사용: \(archiveName)")
@@ -342,7 +346,7 @@ public struct EngineManager {
             }
 
             let actualSHA = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-            if let expectedSHA, actualSHA != expectedSHA {
+            if actualSHA != expectedSHA {
                 try? fm.removeItem(at: partFile)
                 throw EngineManagerError.checksumMismatch(expected: expectedSHA, actual: actualSHA)
             }

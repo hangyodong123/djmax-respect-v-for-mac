@@ -124,6 +124,15 @@ struct DJMAXCoreTests {
         let steamAppsLink = bottleURL.appendingPathComponent("drive_c/Program Files (x86)/Steam/steamapps")
         let attrs = try fm.attributesOfItem(atPath: steamAppsLink.path)
         #expect(attrs[.type] as? FileAttributeType == .typeSymbolicLink)
+
+        // Switching back to the internal default steamapps path must remove the symlink and create a real directory
+        let revertMsg = try BottleManager.configureSteamLibraryStorage(
+            bottleURL: bottleURL,
+            targetSteamLibraryPath: steamAppsLink.path
+        )
+        #expect(revertMsg.contains("기본 Bottle 내부"))
+        let revertedAttrs = try fm.attributesOfItem(atPath: steamAppsLink.path)
+        #expect(revertedAttrs[.type] as? FileAttributeType == .typeDirectory)
     }
 
     @Test("CoreAudio telemetry probes active MacBook output device or reports clean error in headless CI")
@@ -310,5 +319,53 @@ struct DJMAXCoreTests {
         let validLine = "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0  djmax-mac-engine-v0.1.0.tar.xz\n"
         #expect(PrebuiltEngineRelease.parseSHA256Checksum(from: validLine) == "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0")
         #expect(PrebuiltEngineRelease.parseSHA256Checksum(from: "not-a-hash file.tar.xz") == nil)
+    }
+
+    @Test("Engine download fails closed when SHA-256 checksum cannot be fetched")
+    func testPrebuiltEngineRequiresChecksum() async {
+        let brokenRelease = PrebuiltEngineRelease(
+            tag: "v0.0.0-test",
+            archiveURL: URL(string: "http://127.0.0.1:1/missing.tar.xz")!,
+            checksumURL: URL(string: "http://127.0.0.1:1/missing.tar.xz.sha256")!
+        )
+        do {
+            _ = try await EngineManager.downloadAndInstallPrebuiltEngine(release: brokenRelease) { _ in }
+            Issue.record("Expected EngineManagerError.checksumUnavailable when checksum URL fails")
+        } catch let err as EngineManagerError {
+            if case .checksumUnavailable = err {
+                // Expected fail-closed behavior
+            } else {
+                Issue.record("Unexpected EngineManagerError: \(err)")
+            }
+        } catch {
+            Issue.record("Unexpected error type: \(error)")
+        }
+    }
+
+    @Test("Watchdog recovery logs failure honestly and retains failed entries in journal")
+    func testWatchdogRecoveryPreservesFailedEntries() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("djmax-watchdog-fail-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let bogusInputID = "com.example.djmax.nonexistent.inputsource"
+        let journal = SystemRestoreJournal(
+            audioDevices: [],
+            previousInputSourceID: bogusInputID,
+            hadExplicitPressAndHoldValue: false,
+            modifiedPressAndHold: false
+        )
+        let journalURL = tmpDir.appendingPathComponent("failed-recovery.json")
+        try WatchdogGuard.saveJournal(journal, to: journalURL)
+
+        let logs = WatchdogGuard.recoverIfNeeded(journalURL: journalURL)
+        #expect(logs.contains(where: { $0.contains("실패") && $0.contains(bogusInputID) }))
+        #expect(!logs.contains(where: { $0.contains("원상복구 완료 (\(bogusInputID))") }))
+        #expect(FileManager.default.fileExists(atPath: journalURL.path))
+
+        let remainingData = try Data(contentsOf: journalURL)
+        let remaining = try JSONDecoder().decode(SystemRestoreJournal.self, from: remainingData)
+        #expect(remaining.previousInputSourceID == bogusInputID)
+        #expect(remaining.modifiedPressAndHold == false)
     }
 }

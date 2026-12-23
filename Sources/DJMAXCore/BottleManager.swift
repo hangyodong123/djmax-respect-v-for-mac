@@ -165,6 +165,10 @@ public struct BottleManager {
         let standardizedTarget = URL(fileURLWithPath: targetSteamLibraryPath, isDirectory: true).standardizedFileURL.path
 
         if standardizedDefault == standardizedTarget {
+            if let attrs = try? fm.attributesOfItem(atPath: defaultSteamApps.path),
+               attrs[.type] as? FileAttributeType == .typeSymbolicLink {
+                try fm.removeItem(at: defaultSteamApps)
+            }
             try fm.createDirectory(at: defaultSteamApps, withIntermediateDirectories: true)
             return "[Storage] 기본 Bottle 내부 Steam 라이브러리 경로 사용 (\(standardizedDefault))"
         }

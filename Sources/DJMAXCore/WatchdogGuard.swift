@@ -200,26 +200,55 @@ public struct WatchdogGuard {
         }
 
         var logs: [String] = []
+        var remainingAudioDevices: [AudioDeviceRestoreEntry] = []
+        var remainingLegacySampleRateHz: Double?
+        var remainingLegacyBufferFrames: UInt32?
+        var remainingInputSourceID: String?
+        var remainingFocusShortcut: Bool?
+
         if let devices = journal.audioDevices, !devices.isEmpty {
             for entry in devices {
-                if let prevHz = entry.previousSampleRateHz,
-                   (try? AudioOptimizer.setNominalSampleRate(prevHz, deviceID: entry.deviceID)) != nil {
-                    logs.append("[Watchdog] CoreAudio 장치(\(entry.deviceID)) 샘플레이트 원상복구 완료 (\(Int(prevHz)) Hz)")
+                var failedHz: Double?
+                var failedFrames: UInt32?
+                if let prevHz = entry.previousSampleRateHz {
+                    if (try? AudioOptimizer.setNominalSampleRate(prevHz, deviceID: entry.deviceID)) != nil {
+                        logs.append("[Watchdog] CoreAudio 장치(\(entry.deviceID)) 샘플레이트 원상복구 완료 (\(Int(prevHz)) Hz)")
+                    } else {
+                        failedHz = prevHz
+                        logs.append("[Watchdog 경고] CoreAudio 장치(\(entry.deviceID)) 샘플레이트 원상복구 실패 (\(Int(prevHz)) Hz)")
+                    }
                 }
-                if let prevFrames = entry.previousBufferFrames,
-                   (try? AudioOptimizer.setIOBufferFrameSize(prevFrames, deviceID: entry.deviceID)) != nil {
-                    logs.append("[Watchdog] CoreAudio 장치(\(entry.deviceID)) 버퍼 크기 원상복구 완료 (\(prevFrames) Samples)")
+                if let prevFrames = entry.previousBufferFrames {
+                    if (try? AudioOptimizer.setIOBufferFrameSize(prevFrames, deviceID: entry.deviceID)) != nil {
+                        logs.append("[Watchdog] CoreAudio 장치(\(entry.deviceID)) 버퍼 크기 원상복구 완료 (\(prevFrames) Samples)")
+                    } else {
+                        failedFrames = prevFrames
+                        logs.append("[Watchdog 경고] CoreAudio 장치(\(entry.deviceID)) 버퍼 크기 원상복구 실패 (\(prevFrames) Samples)")
+                    }
+                }
+                if failedHz != nil || failedFrames != nil {
+                    remainingAudioDevices.append(AudioDeviceRestoreEntry(
+                        deviceID: entry.deviceID,
+                        previousSampleRateHz: failedHz,
+                        previousBufferFrames: failedFrames
+                    ))
                 }
             }
         } else {
             if let prevHz = journal.previousSampleRateHz {
                 if (try? AudioOptimizer.setNominalSampleRate(prevHz, deviceID: journal.previousAudioDeviceID)) != nil {
                     logs.append("[Watchdog] CoreAudio 샘플레이트 원상복구 완료 (\(Int(prevHz)) Hz)")
+                } else {
+                    remainingLegacySampleRateHz = prevHz
+                    logs.append("[Watchdog 경고] CoreAudio 샘플레이트 원상복구 실패 (\(Int(prevHz)) Hz)")
                 }
             }
             if let prevFrames = journal.previousBufferFrames {
                 if (try? AudioOptimizer.setIOBufferFrameSize(prevFrames, deviceID: journal.previousAudioDeviceID)) != nil {
                     logs.append("[Watchdog] CoreAudio 버퍼 크기 원상복구 완료 (\(prevFrames) Samples)")
+                } else {
+                    remainingLegacyBufferFrames = prevFrames
+                    logs.append("[Watchdog 경고] CoreAudio 버퍼 크기 원상복구 실패 (\(prevFrames) Samples)")
                 }
             }
         }
@@ -236,16 +265,51 @@ public struct WatchdogGuard {
         }
 
         if let prevSource = journal.previousInputSourceID {
-            _ = try? InputOptimizer.selectInputSource(byID: prevSource)
-            logs.append("[Watchdog] 키보드 입력 소스 원상복구 완료 (\(prevSource))")
+            do {
+                let restored = try InputOptimizer.selectInputSource(byID: prevSource)
+                if restored {
+                    logs.append("[Watchdog] 키보드 입력 소스 원상복구 완료 (\(prevSource))")
+                } else {
+                    remainingInputSourceID = prevSource
+                    logs.append("[Watchdog 경고] 키보드 입력 소스 원상복구 실패: 대상을 찾을 수 없음 (\(prevSource))")
+                }
+            } catch {
+                remainingInputSourceID = prevSource
+                logs.append("[Watchdog 경고] 키보드 입력 소스 원상복구 실패 (\(prevSource)): \(error.localizedDescription)")
+            }
         }
 
         if journal.enabledFocusShortcut == true {
             let result = InputOptimizer.runFocusShortcut(enable: false)
             logs.append(result.log)
+            if !result.ran {
+                remainingFocusShortcut = true
+            }
         }
 
-        try? FileManager.default.removeItem(at: journalURL)
+        let hasRemainingFailures = !remainingAudioDevices.isEmpty
+            || remainingLegacySampleRateHz != nil
+            || remainingLegacyBufferFrames != nil
+            || remainingInputSourceID != nil
+            || remainingFocusShortcut == true
+
+        if hasRemainingFailures {
+            let remainingJournal = SystemRestoreJournal(
+                timestamp: journal.timestamp,
+                previousAudioDeviceID: (remainingLegacySampleRateHz != nil || remainingLegacyBufferFrames != nil) ? journal.previousAudioDeviceID : nil,
+                previousSampleRateHz: remainingLegacySampleRateHz,
+                previousBufferFrames: remainingLegacyBufferFrames,
+                audioDevices: remainingAudioDevices.isEmpty ? nil : remainingAudioDevices,
+                previousInputSourceID: remainingInputSourceID,
+                previousPressAndHold: nil,
+                hadExplicitPressAndHoldValue: false,
+                modifiedPressAndHold: false,
+                enabledFocusShortcut: remainingFocusShortcut
+            )
+            try? saveJournal(remainingJournal, to: journalURL)
+        } else {
+            try? FileManager.default.removeItem(at: journalURL)
+        }
         return logs
     }
 
