@@ -24,10 +24,25 @@ CrossOver, Sikarugir, Parallels 같은 범용 도구로도 디제이맥스를 �
 
 ## 실제 구동 및 플레이 검증
 
-![인게임 플레이 결과 - Tok! Tok! Tok! 4B SC 99.98% MAX COMBO](docs/img/ingame-result-9998.jpg)
+Apple Silicon 맥북에서 실제 연속 플레이와 프레임 로그로 검증한 결과입니다.
 
-- **검증 곡**: Tok! Tok! Tok! (Lena), 4B SC
-- **환경**: MacBook Pro (Apple M4 Pro, 48GB), 맥북 내장 키보드, 내장 스피커, 창모드 1800 × 1013, 120 fps, MacCoreASIO 64 Samples
+| Cross Destiny (feat. Moreen) (4B SC 5) | Tok! Tok! Tok! (Lena) (4B SC 4) |
+|---|---|
+| ![Cross Destiny 4B SC 100.00% PERFECT PLAY](docs/img/result-cross-destiny-pp.jpg) | ![Tok! Tok! Tok! 4B SC 99.98% MAX COMBO](docs/img/ingame-result-9998.jpg) |
+
+| Cattleya (4B SC 13) | Eternal Devotion (4B SC 12) |
+|---|---|
+| ![Cattleya 4B SC 13 99.29% MAX COMBO](docs/img/result-cattleya.jpg) | ![Eternal Devotion 4B SC 12 99.57% MAX COMBO](docs/img/result-eternal-devotion.jpg) |
+
+| Eternalize (4B SC 10) | Sync-Holic (feat. VOYOON) (4B SC 8) |
+|---|---|
+| ![Eternalize 4B SC 10 99.90% MAX COMBO](docs/img/result-eternalize.jpg) | ![Sync-Holic 4B SC 8 99.90% MAX COMBO](docs/img/result-sync-holic.jpg) |
+
+- **검증 환경**: MacBook Pro (Apple M4 Pro, 48GB), 창모드 1800 × 1013, 240 fps (120 fps 병행 테스트), MacCoreASIO 64 Samples
+- **42분 연속 플레이 실측 로그 (약 55만 프레임)**:
+  - 240 fps 실제 연주 구간 평균 **239.8 ~ 240.0 FPS** 유지 (프레임 간격 중앙값 `4.14ms`, 상위 99% `5.3ms`, GPU 렌더 시간 `0.8ms`)
+  - 120Hz 화면 1프레임(`8.33ms`) 초과 비율 **0.13%**, 연주 중 2프레임 이상 끊김(`16.67ms` 이상)은 대부분의 곡 구간에서 **0회**
+  - 10분 차와 40분 차 수치가 동일하게 유지되어 장시간 연속 플레이 시 발열 저하 없음 확인
 
 ---
 
@@ -59,15 +74,30 @@ cp -R "dist/DJMAX Launcher.app" "/Applications/DJMAX Launcher.app"
 
 ## 핵심 권장 세팅
 
-실제 플레이와 측정에서 판정과 노트 낙하가 가장 안정적이었던 조합입니다. 런처 우측 상단의 **인게임 권장 세팅** 버튼에서도 언제든 바로 확인할 수 있습니다.
+42분 연속 실전 플레이에서 판정과 노트 낙하가 가장 쾌적했던 조합입니다. 런처 우측 상단의 **인게임 권장 세팅** 버튼에서도 언제든 바로 확인할 수 있습니다.
 
 | 구분 | 권장 설정 | 비고 |
 |---|---|---|
 | **런처 모드** | `자동 최적 모드 (권장)` | 오디오 64 Samples (48kHz), 주사율 제한 없음, 다른 앱 창 숨기기 자동 적용 |
-| **DISPLAY (F10)** | `Windowed`, `1800 × 1013`, `120 fps` 또는 `240 fps` | 창모드 권장 (120 fps 저발열 기본 / 240 fps 최소 지연 및 부드러운 낙하) |
-| **SOUND (F10)** | `[ASIO] DJMAX Mac CoreASIO` | 3.5mm 유선 이어폰이나 USB DAC 우선 권장, 내장 스피커 가능 (블루투스 비권장) |
-| **CONTROL (F10)** | `입력 확인 빈도 1000 (1ms)` 또는 `500` | 내장 및 1000Hz 유선 키보드 공통 권장 (4000은 체감 이득 대비 발열 증가) |
-| **GAME (F10)** | `BGA ON` 유지 가능 | 맥북 하드웨어 영상 가속으로 배경 영상을 켜도 부담 최소화 |
+| **DISPLAY (F10)** | `Windowed`, `1800 × 1013`, 계단현상 방지 `Off`, `240 fps` | 창모드 권장 (`240 fps` 최소 지연 및 부드러운 낙하 / 저발열 원할 시 `120 fps`) |
+| **SOUND (F10)** | `[ASIO] DJMAX Mac CoreASIO`, 오디오 버퍼 `최소(64)` | 백그라운드 소리 재생 `OFF`, 유선 이어폰이나 USB DAC 우선 권장 (내장 스피커 가능) |
+| **CONTROL (F10)** | `입력 확인 빈도 1000 (1ms)`, 진동 `OFF` | 내장 및 1000Hz 유선 키보드 공통 권장 (4000은 체감 이득 대비 발열 증가) |
+| **GAME (F10)** | `BGA OFF` (또는 `ON`), 오프닝 영상 `OFF`, 포커스 아웃 자동 PAUSE `ON` | 노트 집중 시 `BGA OFF`, 감상 시 `BGA ON`도 하드웨어 가속으로 쾌적 구동. 판정 타이밍은 오디오 장치에 맞춰 보정 |
+
+<details>
+<summary><b>📸 실제 쾌적 구동 인게임 세팅 스크린샷 보기 (DISPLAY / GAME / SOUND / CONTROL)</b></summary>
+
+<br>
+
+| DISPLAY SETTING | GAME SETTING |
+|---|---|
+| ![DISPLAY SETTING](docs/img/setting-display.jpg) | ![GAME SETTING](docs/img/setting-game.jpg) |
+
+| SOUND SETTING | CONTROL SETTING |
+|---|---|
+| ![SOUND SETTING](docs/img/setting-sound.jpg) | ![CONTROL SETTING](docs/img/setting-control.jpg) |
+
+</details>
 
 ---
 
