@@ -839,8 +839,30 @@ struct ContentView: View {
     // MARK: - Collapsible Expert / Debug Section
 
     private var advancedSettingsDisclosure: some View {
-        DisclosureGroup(isExpanded: $vm.showAdvancedSettings) {
-            VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    vm.showAdvancedSettings.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(vm.showAdvancedSettings ? 90 : 0))
+                        .frame(width: 12)
+                    Label("고급 설정 (전문가 / 디버그용)", systemImage: "gearshape.2")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if vm.showAdvancedSettings {
+                VStack(alignment: .leading, spacing: 14) {
                 Divider().padding(.vertical, 4)
 
                 HStack(alignment: .top, spacing: 20) {
@@ -944,12 +966,9 @@ struct ContentView: View {
                 .frame(height: 110)
                 .background(Color(nsColor: .textBackgroundColor))
                 .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+                .padding(.top, 6)
             }
-            .padding(.top, 6)
-        } label: {
-            Label("고급 설정 (전문가 / 디버그용)", systemImage: "gearshape.2")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
         }
         .padding(14)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
