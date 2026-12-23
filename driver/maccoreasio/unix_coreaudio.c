@@ -51,8 +51,11 @@ typedef struct {
     _Atomic int            has_written;
     _Atomic int            running;
 
-    /* Lock-free seqlock capturing coherent (sample_pos, host_time_ns) in the exact CoreAudio RT callback.
-       All three fields are atomic so concurrent seqlock reads/writes are 100% C11 data-race free (TSan-clean). */
+    /* Lock-free seqlock capturing coherent (slice_start_sample_pos, continuous_host_time_ns) in the CoreAudio RT callback.
+       All fields are atomic so concurrent seqlock reads/writes are 100% C11 data-race free (TSan-clean).
+       `sleep_offset_ticks` maps CoreAudio's mach_absolute_time (excludes Mac sleep) onto Wine's QPC
+       mach_continuous_time domain (includes Mac sleep) so hardware timestamps are never rejected as past. */
+    _Atomic uint64_t       sleep_offset_ticks;
     _Atomic uint32_t       clock_seq;
     _Atomic uint64_t       clock_sample_pos;
     _Atomic uint64_t       clock_host_time_ns;
@@ -63,6 +66,19 @@ typedef struct {
 
 static coreaudio_asio_ctx_t g_ctx;
 static int g_initialized = 0;
+
+static inline uint64_t sample_sleep_offset_ticks(void) {
+    /* Bracket mach_continuous_time() with two mach_absolute_time() reads for sub-microsecond alignment */
+    uint64_t a1 = mach_absolute_time();
+    uint64_t c  = mach_continuous_time();
+    uint64_t a2 = mach_absolute_time();
+    uint64_t a_mid = a1 + ((a2 - a1) >> 1);
+    return (c > a_mid) ? (c - a_mid) : 0ULL;
+}
+
+static inline void refresh_sleep_offset(coreaudio_asio_ctx_t *ctx) {
+    atomic_store_explicit(&ctx->sleep_offset_ticks, sample_sleep_offset_ticks(), memory_order_release);
+}
 
 static inline uint64_t host_ticks_to_ns(const coreaudio_asio_ctx_t *ctx, uint64_t ticks) {
     if (ctx->tb_denom == 0) return ticks;
@@ -170,18 +186,19 @@ static OSStatus maccoreasio_render_cb(
     }
 
     atomic_store_explicit(&ctx->read_pos, r + consumed, memory_order_release);
-    uint64_t new_total = atomic_fetch_add_explicit(&ctx->total_rendered_frames, inNumberFrames, memory_order_relaxed)
-                         + inNumberFrames;
+    uint64_t slice_start_pos = atomic_fetch_add_explicit(&ctx->total_rendered_frames, inNumberFrames, memory_order_relaxed);
 
-    /* Capture coherent (samplePosition, mHostTime) pair for Steinberg ASIO 2.3 bufferSwitchTimeInfo */
+    /* Capture coherent (slice_start_pos, continuous_host_time_ns) pair matching CoreAudio's AudioTimeStamp
+       (which marks the beginning of this rendered slice) and Wine's mach_continuous_time QPC clock domain. */
     uint64_t host_ticks = (inTimeStamp && (inTimeStamp->mFlags & kAudioTimeStampHostTimeValid))
         ? inTimeStamp->mHostTime
         : mach_absolute_time();
-    uint64_t host_ns = host_ticks_to_ns(ctx, host_ticks);
+    uint64_t sleep_off = atomic_load_explicit(&ctx->sleep_offset_ticks, memory_order_acquire);
+    uint64_t host_ns = host_ticks_to_ns(ctx, host_ticks + sleep_off);
 
     uint32_t seq = atomic_load_explicit(&ctx->clock_seq, memory_order_relaxed);
     atomic_store_explicit(&ctx->clock_seq, seq + 1U, memory_order_release);
-    atomic_store_explicit(&ctx->clock_sample_pos, new_total, memory_order_relaxed);
+    atomic_store_explicit(&ctx->clock_sample_pos, slice_start_pos, memory_order_relaxed);
     atomic_store_explicit(&ctx->clock_host_time_ns, host_ns, memory_order_relaxed);
     atomic_store_explicit(&ctx->clock_seq, seq + 2U, memory_order_release);
 
@@ -343,7 +360,8 @@ static OSStatus default_output_device_changed_cb(
     (void)inAddresses;
     coreaudio_asio_ctx_t *ctx = (coreaudio_asio_ctx_t *)inClientData;
     if (!ctx || !g_initialized) return noErr;
-    /* Re-apply low-latency buffer size, 48kHz, and updated stream/device latency when output changes mid-game */
+    /* Re-apply low-latency buffer size, 48kHz, clock offset, and updated stream/device latency when output changes mid-game */
+    refresh_sleep_offset(ctx);
     apply_low_latency_to_default_device(ctx);
     return noErr;
 }
@@ -366,6 +384,7 @@ static NTSTATUS unix_open(void *args) {
     mach_timebase_info(&tb);
     g_ctx.tb_numer = tb.numer ? tb.numer : 1U;
     g_ctx.tb_denom = tb.denom ? tb.denom : 1U;
+    refresh_sleep_offset(&g_ctx);
 
     uint32_t target_frames = p->preferred_frames ? p->preferred_frames : 64;
     const char *env_frames = getenv("DJMAX_AUDIO_PERIOD_FRAMES");
@@ -524,6 +543,7 @@ static NTSTATUS unix_start(void *args) {
     atomic_store_explicit(&g_ctx.clock_sample_pos, 0, memory_order_relaxed);
     atomic_store_explicit(&g_ctx.clock_host_time_ns, 0, memory_order_relaxed);
     atomic_store_explicit(&g_ctx.clock_seq, 0, memory_order_release);
+    refresh_sleep_offset(&g_ctx);
     atomic_store_explicit(&g_ctx.running, 1, memory_order_release);
     return (AudioOutputUnitStart(g_ctx.audio_unit) == noErr) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
 }
@@ -574,6 +594,8 @@ static NTSTATUS unix_wait_cycle(void *args) {
         }
     }
 
+    /* Keep absolute->continuous sleep offset fresh on non-RT pump thread so sleep/wake never desyncs mHostTime */
+    refresh_sleep_offset(&g_ctx);
     read_coherent_clock(&g_ctx, &p->out_sample_pos, &p->out_host_time_ns);
     p->out_underrun_frames = atomic_load_explicit(&g_ctx.underrun_frames, memory_order_relaxed);
     p->out_output_latency_frames = atomic_load_explicit(&g_ctx.hw_latency_frames, memory_order_relaxed);
@@ -586,6 +608,8 @@ static NTSTATUS unix_wait_cycle(void *args) {
 static NTSTATUS unix_get_position(void *args) {
     struct maccoreasio_pos_params *p = (struct maccoreasio_pos_params *)args;
     if (!p) return STATUS_UNSUCCESSFUL;
+    /* Keep absolute->continuous sleep offset fresh on non-RT pump thread so sleep/wake never desyncs mHostTime */
+    refresh_sleep_offset(&g_ctx);
     read_coherent_clock(&g_ctx, &p->out_sample_pos, &p->out_host_time_ns);
     p->out_underrun_frames = atomic_load_explicit(&g_ctx.underrun_frames, memory_order_relaxed);
     p->out_output_latency_frames = atomic_load_explicit(&g_ctx.hw_latency_frames, memory_order_relaxed);

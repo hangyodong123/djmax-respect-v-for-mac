@@ -181,6 +181,20 @@ struct DJMAXCoreTests {
         #expect(decodedLegacy.previousAudioDeviceID == nil)
         #expect(decodedLegacy.audioDevices == nil)
         #expect(decodedLegacy.previousSampleRateHz == 44100.0)
+
+        // Verify recovery skips PressAndHold restoration when modifiedPressAndHold == false
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("djmax-watchdog-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let noInputJournal = SystemRestoreJournal(
+            audioDevices: [],
+            hadExplicitPressAndHoldValue: false,
+            modifiedPressAndHold: false
+        )
+        let noInputURL = tmpDir.appendingPathComponent("no-input-journal.json")
+        try WatchdogGuard.saveJournal(noInputJournal, to: noInputURL)
+        let logs = WatchdogGuard.recoverIfNeeded(journalURL: noInputURL)
+        #expect(!logs.contains(where: { $0.contains("PressAndHold") }))
     }
 
     @Test("Native libproc matchingProcessIDs & DispatchSource waitForProcessExit work without spawning pgrep")

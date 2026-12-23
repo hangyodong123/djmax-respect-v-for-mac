@@ -183,7 +183,12 @@ struct IMacCoreASIO {
     uint32_t       output_latency;
     uint32_t       last_latency_epoch;
     uint64_t       asio_sample_pos;
+    uint64_t       last_underrun_frames;
     uint64_t       last_emitted_ns;
+    uint64_t       published_sample_pos;
+    uint64_t       published_time_ns;
+    int            published_valid;
+    CRITICAL_SECTION clock_cs;
     int            initialized;
     int            buffers_created;
     volatile LONG  running;
@@ -251,12 +256,21 @@ static DWORD WINAPI asio_pump_thread_proc(LPVOID param) {
             }
         }
 
-        /* Advance per-ASIO-block sample counter & interpolate hardware mHostTime so smaller ASIO blocks
-           (e.g. ASIO 32 over CoreAudio 64, or ASIO 64 over CoreAudio 128) NEVER emit duplicate timestamps. */
-        self->asio_sample_pos += self->buffer_frames;
+        /* Resync sample position immediately if CoreAudio had to emit silence frames due to an underrun,
+           preventing a permanent time-offset shift for the remainder of the song. */
+        if (wp.out_underrun_frames > self->last_underrun_frames) {
+            uint64_t new_underruns = wp.out_underrun_frames - self->last_underrun_frames;
+            self->last_underrun_frames = wp.out_underrun_frames;
+            self->asio_sample_pos += new_underruns;
+        }
+
+        /* Per Steinberg ASIO 2.3 spec: report the starting sample position of the CURRENT block
+           (beginning at 0 on the very first callback) and advance AFTER the callback completes.
+           `wp.out_host_time_ns` is already unified onto Wine's mach_continuous_time QPC clock domain. */
+        uint64_t block_pos = self->asio_sample_pos;
         uint64_t ts_ns = 0;
         if (wp.out_host_time_ns > 0 && self->sample_rate > 0.0) {
-            int64_t delta_frames = (int64_t)self->asio_sample_pos - (int64_t)wp.out_sample_pos;
+            int64_t delta_frames = (int64_t)block_pos - (int64_t)wp.out_sample_pos;
             if (delta_frames > 4096) delta_frames = 4096;
             if (delta_frames < -4096) delta_frames = -4096;
             int64_t delta_ns = (int64_t)(((double)delta_frames * 1000000000.0) / self->sample_rate);
@@ -277,6 +291,14 @@ static DWORD WINAPI asio_pump_thread_proc(LPVOID param) {
         }
         self->last_emitted_ns = ts_ns;
 
+        /* Publish coherent (block_pos, ts_ns) before invoking host so ASIOGetSamplePosition()
+           called inside bufferSwitchTimeInfo() returns the exact same sample position & timestamp. */
+        EnterCriticalSection(&self->clock_cs);
+        self->published_sample_pos = block_pos;
+        self->published_time_ns = ts_ns;
+        self->published_valid = 1;
+        LeaveCriticalSection(&self->clock_cs);
+
         /* Ask host (FMOD / DJMAX) to fill double-buffer slot `toggle` with strictly monotonic (samplePos, hostTime) */
         if (self->use_time_info && self->callbacks.bufferSwitchTimeInfo) {
             ASIOTime t;
@@ -284,7 +306,7 @@ static DWORD WINAPI asio_pump_thread_proc(LPVOID param) {
             t.timeInfo.speed = 1.0;
             t.timeInfo.sampleRate = self->sample_rate;
             split_u64(ts_ns, &t.timeInfo.systemTime.hi, &t.timeInfo.systemTime.lo);
-            split_u64(self->asio_sample_pos, &t.timeInfo.samplePosition.hi, &t.timeInfo.samplePosition.lo);
+            split_u64(block_pos, &t.timeInfo.samplePosition.hi, &t.timeInfo.samplePosition.lo);
             t.timeInfo.flags = kSystemTimeValid | kSamplePositionValid | kSampleRateValid | kSpeedValid;
             self->callbacks.bufferSwitchTimeInfo(&t, toggle, ASIOTrue);
         } else if (self->callbacks.bufferSwitch) {
@@ -300,6 +322,7 @@ static DWORD WINAPI asio_pump_thread_proc(LPVOID param) {
         wr.out_sample_pos = 0;
         WINE_UNIX_CALL(unix_asio_write_int32, &wr);
 
+        self->asio_sample_pos = block_pos + self->buffer_frames;
         toggle ^= 1;
     }
     return 0;
@@ -328,6 +351,7 @@ static ULONG STDMETHODCALLTYPE asio_Release(IMacCoreASIO *This) {
     ULONG r = (ULONG)InterlockedDecrement(&This->ref_count);
     if (r == 0) {
         asio_disposeBuffers(This);
+        DeleteCriticalSection(&This->clock_cs);
         HeapFree(GetProcessHeap(), 0, This);
         InterlockedDecrement(&g_dll_refs);
     }
@@ -369,7 +393,13 @@ static ASIOError STDMETHODCALLTYPE asio_start(IMacCoreASIO *This) {
     if (InterlockedCompareExchange(&This->running, 1, 0) != 0) return ASE_OK;
 
     This->asio_sample_pos = 0;
+    This->last_underrun_frames = 0;
     This->last_emitted_ns = 0;
+    EnterCriticalSection(&This->clock_cs);
+    This->published_sample_pos = 0;
+    This->published_time_ns = 0;
+    This->published_valid = 0;
+    LeaveCriticalSection(&This->clock_cs);
 
     if (WINE_UNIX_CALL(unix_asio_start, NULL) != 0) {
         InterlockedExchange(&This->running, 0);
@@ -465,11 +495,27 @@ static ASIOError STDMETHODCALLTYPE asio_setClockSource(IMacCoreASIO *This, long 
 }
 
 static ASIOError STDMETHODCALLTYPE asio_getSamplePosition(IMacCoreASIO *This, ASIOSamples *sPos, ASIOTimeStamp *tStamp) {
-    struct maccoreasio_pos_params pp;
-    memset(&pp, 0, sizeof(pp));
-    WINE_UNIX_CALL(unix_asio_get_position, &pp);
-    uint64_t ts_ns = pp.out_host_time_ns ? pp.out_host_time_ns : now_nanoseconds(This->qpc_freq);
-    if (sPos)   split_u64(pp.out_sample_pos, &sPos->hi, &sPos->lo);
+    uint64_t sample_pos = 0;
+    uint64_t ts_ns = 0;
+    int have_published = 0;
+
+    EnterCriticalSection(&This->clock_cs);
+    if (This->published_valid) {
+        sample_pos = This->published_sample_pos;
+        ts_ns = This->published_time_ns;
+        have_published = 1;
+    }
+    LeaveCriticalSection(&This->clock_cs);
+
+    if (!have_published) {
+        struct maccoreasio_pos_params pp;
+        memset(&pp, 0, sizeof(pp));
+        WINE_UNIX_CALL(unix_asio_get_position, &pp);
+        sample_pos = pp.out_sample_pos;
+        ts_ns = pp.out_host_time_ns ? pp.out_host_time_ns : now_nanoseconds(This->qpc_freq);
+    }
+
+    if (sPos)   split_u64(sample_pos, &sPos->hi, &sPos->lo);
     if (tStamp) split_u64(ts_ns, &tStamp->hi, &tStamp->lo);
     return ASE_OK;
 }
@@ -644,6 +690,7 @@ static HRESULT STDMETHODCALLTYPE cf_CreateInstance(IClassFactory *This, IUnknown
     obj->preferred_frames = get_env_preferred_frames();
     obj->buffer_frames = obj->preferred_frames;
     QueryPerformanceFrequency(&obj->qpc_freq);
+    InitializeCriticalSection(&obj->clock_cs);
     InterlockedIncrement(&g_dll_refs);
 
     HRESULT hr = obj->lpVtbl->QueryInterface(obj, riid, ppv);

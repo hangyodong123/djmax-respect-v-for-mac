@@ -21,6 +21,7 @@ public struct SystemRestoreJournal: Codable, Sendable {
     public var previousInputSourceID: String?
     public var previousPressAndHold: Bool?
     public var hadExplicitPressAndHoldValue: Bool
+    public var modifiedPressAndHold: Bool?
 
     public init(
         timestamp: Date = Date(),
@@ -30,7 +31,8 @@ public struct SystemRestoreJournal: Codable, Sendable {
         audioDevices: [AudioDeviceRestoreEntry]? = nil,
         previousInputSourceID: String? = nil,
         previousPressAndHold: Bool? = nil,
-        hadExplicitPressAndHoldValue: Bool = false
+        hadExplicitPressAndHoldValue: Bool = false,
+        modifiedPressAndHold: Bool? = nil
     ) {
         self.timestamp = timestamp
         self.previousAudioDeviceID = previousAudioDeviceID
@@ -40,6 +42,7 @@ public struct SystemRestoreJournal: Codable, Sendable {
         self.previousInputSourceID = previousInputSourceID
         self.previousPressAndHold = previousPressAndHold
         self.hadExplicitPressAndHoldValue = hadExplicitPressAndHoldValue
+        self.modifiedPressAndHold = modifiedPressAndHold
     }
 }
 
@@ -95,10 +98,12 @@ public struct WatchdogGuard {
             journal.audioDevices = [entry]
         }
 
+        journal.modifiedPressAndHold = false
         if config.lockASCIIInputSource {
             let prevPress = InputOptimizer.disablePressAndHold()
             journal.previousPressAndHold = prevPress
             journal.hadExplicitPressAndHoldValue = (prevPress != nil)
+            journal.modifiedPressAndHold = true
             modifiedAnything = true
             logs.append("[Input] macOS 키 길게 누르기 지연(ApplePressAndHold) 비활성화 완료")
 
@@ -207,12 +212,16 @@ public struct WatchdogGuard {
             }
         }
 
-        if journal.hadExplicitPressAndHoldValue {
-            InputOptimizer.restorePressAndHold(journal.previousPressAndHold)
-        } else {
-            InputOptimizer.restorePressAndHold(nil)
+        let shouldRestorePressAndHold = journal.modifiedPressAndHold
+            ?? (journal.hadExplicitPressAndHoldValue || journal.previousInputSourceID != nil)
+        if shouldRestorePressAndHold {
+            if journal.hadExplicitPressAndHoldValue {
+                InputOptimizer.restorePressAndHold(journal.previousPressAndHold)
+            } else {
+                InputOptimizer.restorePressAndHold(nil)
+            }
+            logs.append("[Watchdog] macOS 키 반복/PressAndHold 설정 원상복구 완료")
         }
-        logs.append("[Watchdog] macOS 키 반복/PressAndHold 설정 원상복구 완료")
 
         if let prevSource = journal.previousInputSourceID {
             _ = try? InputOptimizer.selectInputSource(byID: prevSource)
