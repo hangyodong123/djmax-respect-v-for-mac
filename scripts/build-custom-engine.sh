@@ -188,7 +188,7 @@ for dl in glob.glob(os.path.join(lib_dir, "*.dylib")):
 PY
 
 echo "==> [6/7] Overlaying DXMT builtin DLLs & building MacCoreASIO..."
-DXMT_SUB="$(find "$DXMT_ROOT" -type d -name "x86_64-windows" | head -n 1 | xargs dirname)"
+DXMT_SUB="$(dirname "$(find "$DXMT_ROOT" -type d -name "x86_64-windows" | head -n 1)")"
 for f in d3d11.dll dxgi.dll winemetal.dll; do
   [ -f "$DXMT_SUB/x86_64-windows/$f" ] && cp -f "$DXMT_SUB/x86_64-windows/$f" "$INSTALL_DIR/lib/wine/x86_64-windows/$f"
 done

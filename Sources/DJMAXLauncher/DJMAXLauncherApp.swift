@@ -19,7 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        // Keep the launcher alive in the background if the user accidentally closes its window while DJMAX is running,
+        // so audio/IME/Focus optimizations stay active until the game actually exits.
+        !BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe")
     }
 }
 
