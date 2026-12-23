@@ -749,6 +749,15 @@ struct ContentView: View {
                 ]
             )
 
+            guideRow(
+                section: "macOS 집중 모드 (알림 끊김 자동 차단)",
+                items: [
+                    "앱을 '응용 프로그램(/Applications)' 폴더로 복사",
+                    "시스템 설정 > 집중 모드 > 방해 금지 모드 > 일정 추가 > 앱에서 'DJMAX Mac Launcher' 등록",
+                    "플레이 중 알림 배너로 인한 Direct 해제·순간 끊김 방지 (런처 종료 시 자동 해제)"
+                ]
+            )
+
             Divider()
 
             VStack(alignment: .leading, spacing: 4) {
