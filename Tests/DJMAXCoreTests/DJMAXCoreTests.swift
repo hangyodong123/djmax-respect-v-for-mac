@@ -183,5 +183,15 @@ struct DJMAXCoreTests {
         await BottleManager.waitForProcessExit(pid: pid, periodicIntervalSeconds: 5.0)
         child.waitUntilExit()
         #expect(!BottleManager.isProcessRunning(matching: marker))
+
+        // Verify a non-Wine shell mentioning "DJMAX RESPECT V.exe" in its arguments never triggers false positives
+        let decoy = Process()
+        decoy.executableURL = URL(fileURLWithPath: "/bin/sh")
+        decoy.arguments = ["-c", "sleep 0.35; printf '' 'DJMAX RESPECT V.exe'"]
+        try decoy.run()
+        let decoyPID = decoy.processIdentifier
+        #expect(!BottleManager.matchingProcessIDs(matching: "DJMAX RESPECT V.exe").contains(decoyPID))
+        await BottleManager.waitForProcessExit(pid: decoyPID, periodicIntervalSeconds: 5.0)
+        decoy.waitUntilExit()
     }
 }

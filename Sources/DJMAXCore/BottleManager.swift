@@ -427,6 +427,9 @@ public struct BottleManager {
 
     /// Queries matching user-space PIDs natively via Darwin `libproc` + `KERN_PROCARGS2`
     /// without spawning `/usr/bin/pgrep` subprocesses (zero `fork`/`exec` overhead during gameplay).
+    /// When `pattern` is a Windows executable (`*.exe`) or `wineserver`, matches strictly against the
+    /// process executable / `argv[0]` basename so unrelated shell/editor commands mentioning the filename
+    /// in arguments can never cause false-positive matches or premature Watchdog recovery.
     public static func matchingProcessIDs(matching pattern: String) -> [Int32] {
         guard !pattern.isEmpty else { return [] }
         let selfPID = getpid()
@@ -439,11 +442,33 @@ public struct BottleManager {
         guard bytesWritten > 0 else { return [] }
         let actualCount = Int(bytesWritten) / MemoryLayout<pid_t>.stride
 
+        let lowerPattern = pattern.lowercased()
+        let isExeTarget = lowerPattern.hasSuffix(".exe")
+        let isWineserverTarget = (lowerPattern == "wineserver")
+
         var matches: [Int32] = []
         for i in 0..<actualCount {
             let pid = pids[i]
             guard pid > 0, pid != selfPID else { continue }
-            if let cmdLine = commandLine(for: pid), cmdLine.contains(pattern) {
+            guard let info = processInfo(for: pid) else { continue }
+
+            if isExeTarget {
+                let lowerArgv0 = info.argv0.lowercased()
+                let lowerExec = info.execPath.lowercased()
+                let isWineHost = lowerExec.contains("wine")
+                let matchesExe = lowerArgv0 == lowerPattern
+                    || lowerArgv0.hasSuffix("\\\(lowerPattern)")
+                    || lowerArgv0.hasSuffix("/\(lowerPattern)")
+                if isWineHost && matchesExe {
+                    matches.append(pid)
+                }
+            } else if isWineserverTarget {
+                let lowerExec = info.execPath.lowercased()
+                let lowerArgv0 = info.argv0.lowercased()
+                if lowerExec.hasSuffix("/wineserver") || lowerArgv0.hasSuffix("/wineserver") || lowerArgv0 == "wineserver" {
+                    matches.append(pid)
+                }
+            } else if info.fullCommandLine.contains(pattern) {
                 matches.append(pid)
             }
         }
@@ -517,8 +542,14 @@ public struct BottleManager {
         }
     }
 
-    /// Reads the command line (`exec_path + argv[]`) of a user-owned process via `sysctl(KERN_PROCARGS2)`.
-    private static func commandLine(for pid: pid_t) -> String? {
+    private struct NativeProcessInfo {
+        let execPath: String
+        let argv0: String
+        let fullCommandLine: String
+    }
+
+    /// Reads the executable path and command line (`exec_path + argv[]`) of a user-owned process via `sysctl(KERN_PROCARGS2)`.
+    private static func processInfo(for pid: pid_t) -> NativeProcessInfo? {
         var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
         var size: Int = 0
         guard sysctl(&mib, UInt32(mib.count), nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else {
@@ -534,8 +565,9 @@ public struct BottleManager {
         guard argc > 0 else { return nil }
 
         var idx = MemoryLayout<Int32>.size
-        // Skip exec_path
+        let execStart = idx
         while idx < size && buffer[idx] != 0 { idx += 1 }
+        let execPath = String(decoding: buffer[execStart..<idx], as: UTF8.self)
         // Skip trailing NUL padding between exec_path and argv[0]
         while idx < size && buffer[idx] == 0 { idx += 1 }
 
@@ -551,7 +583,8 @@ public struct BottleManager {
             idx += 1
             parsedArgs += 1
         }
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
+        guard let argv0 = parts.first else { return nil }
+        return NativeProcessInfo(execPath: execPath, argv0: argv0, fullCommandLine: parts.joined(separator: " "))
     }
 
     /// Elevates the actual Wine game process (`DJMAX RESPECT V.exe`) and `wineserver` to macOS Tier-0
