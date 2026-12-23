@@ -57,3 +57,9 @@ PLIST
 codesign --force --deep --sign - "$APP_DIR" >/dev/null 2>&1 || true
 
 echo "==> Packaged native macOS app at: $APP_DIR"
+
+if [ -d "/Applications/$APP_NAME" ] && [ -w "/Applications" ] && [ -w "/Applications/$APP_NAME" ]; then
+    rm -rf "/Applications/$APP_NAME"
+    cp -R "$APP_DIR" "/Applications/$APP_NAME"
+    echo "==> Synced existing install at: /Applications/$APP_NAME"
+fi
