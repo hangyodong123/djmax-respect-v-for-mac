@@ -1,3 +1,5 @@
+**🇰🇷 한국어** | [🇺🇸 English](README_EN.md)
+
 # DJMAX Mac Launcher
 
 ![DJMAX Mac Launcher 메인 화면](docs/img/launcher-main.png)
@@ -48,7 +50,30 @@ Apple Silicon 맥북에서 직접 연속 플레이하며 검증한 결과입니�
 
 ## 설치 및 빠른 시작
 
-**지원 환경**: Apple Silicon 맥 (M1 ~ M4), macOS 14.0+, [Homebrew](https://brew.sh/), 정품 Steam DJMAX RESPECT V
+**지원 환경**: Apple Silicon 맥 (M1 ~ M4), macOS 14.0+, 정품 Steam DJMAX RESPECT V
+
+### 방법 1. 원클릭 앱 설치 (추천, 터미널 빌드 불필요)
+
+1. [GitHub Releases](https://github.com/hangyodong123/djmax-respect-v-for-mac/releases/latest)에서 **DJMAX-Launcher-v0.1.0.dmg** 파일을 내려받습니다.
+2. DMG를 열어 **DJMAX Launcher.app**을 **Applications(응용 프로그램)** 폴더로 드래그합니다.
+3. 앱을 실행한 뒤 화면의 버튼만 순서대로 누르면 끝납니다.
+   - **1단계: 원클릭 엔진 설치** (검증된 커스텀 Wine + DXMT + MacCoreASIO 엔진 자동 다운로드)
+   - **2단계: 원클릭 Steam 설치** → **Steam 열기**로 로그인 및 게임 설치
+   - **DJMAX RESPECT V 실행**
+
+> [!NOTE]
+> 무료 오픈소스 앱이라 Apple 유료 개발자 서명이 없습니다. 처음 켤 때 macOS 보안 경고가 뜨면 **시스템 설정 > 개인정보 보호 및 보안 > 확인 없이 열기**를 누르거나, 터미널에 아래 한 줄만 입력해 주세요.
+> ```bash
+> xattr -cr "/Applications/DJMAX Launcher.app"
+> ```
+
+> [!TIP]
+> 내장 SSD 용량이 부족하면 런처의 **저장 폴더 변경 (외장 SSD)...** 버튼으로 게임 폴더만 외장 SSD에 연결해 쓸 수 있습니다.
+
+<details>
+<summary><b>🛠 방법 2. 소스 코드에서 직접 빌드하기 (개발자용, Homebrew 필요)</b></summary>
+
+<br>
 
 ```bash
 # 1. 저장소 내려받기 및 런처 앱 설치
@@ -58,17 +83,14 @@ chmod +x scripts/package-app.sh scripts/install-engine.sh scripts/build-custom-e
 ./scripts/package-app.sh
 cp -R "dist/DJMAX Launcher.app" "/Applications/DJMAX Launcher.app"
 
-# 2. 기본 실행 환경 설치 (~250 MB)
+# 2. 검증된 기본 실행 환경 설치 (Wine Staging 11.23 + DXMT v0.81, ~250 MB)
 ./scripts/install-engine.sh
 
 # 3. 디제이맥스 전용 저지연 엔진 빌드 (약 5분)
 ./scripts/build-custom-engine.sh
 ```
 
-설치가 끝나면 `/Applications/DJMAX Launcher.app`을 열고 **원클릭 Steam 설치** (최초 1회) → **Steam 열기**로 로그인 및 게임 설치 → **DJMAX RESPECT V 실행**을 누르면 됩니다.
-
-> [!TIP]
-> 내장 SSD 용량이 부족하면 런처의 **저장 폴더 변경 (외장 SSD)...** 버튼으로 게임 폴더만 외장 SSD에 연결해 쓸 수 있습니다.
+</details>
 
 ---
 

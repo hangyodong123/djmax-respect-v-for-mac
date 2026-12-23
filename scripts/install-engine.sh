@@ -11,6 +11,9 @@ CACHE_DIR="$ENGINES_DIR/.downloads"
 WINE_TARGET="$ENGINES_DIR/wine-baseline"
 DXMT_TARGET="$ENGINES_DIR/dxmt-baseline"
 MAX_BUDGET_MB="${DJMAX_MAX_DOWNLOAD_MB:-360}"
+PINNED_WINE_TAG="${DJMAX_WINE_TAG:-11.23}"
+PINNED_DXMT_TAG="${DJMAX_DXMT_TAG:-v0.81}"
+USE_LATEST="${DJMAX_USE_LATEST:-0}"
 
 mkdir -p "$CACHE_DIR" "$WINE_TARGET" "$DXMT_TARGET"
 
@@ -21,24 +24,32 @@ if ! arch -x86_64 /usr/bin/true >/dev/null 2>&1; then
 fi
 echo "    Rosetta 2: OK"
 
-echo "==> [2/4] Querying latest open-source Wine Staging & DXMT release metadata (~20 KB)..."
+echo "==> [2/4] Querying verified open-source Wine Staging ($PINNED_WINE_TAG) & DXMT ($PINNED_DXMT_TAG) metadata..."
 META_JSON="$CACHE_DIR/release-plan.json"
 
-python3 - "$META_JSON" "$MAX_BUDGET_MB" <<'PY'
+python3 - "$META_JSON" "$MAX_BUDGET_MB" "$PINNED_WINE_TAG" "$PINNED_DXMT_TAG" "$USE_LATEST" <<'PY'
 import json
 import sys
 import urllib.request
 
 out_path = sys.argv[1]
 max_mb = float(sys.argv[2])
+pinned_wine_tag = sys.argv[3]
+pinned_dxmt_tag = sys.argv[4]
+use_latest = sys.argv[5] == "1"
 
 def fetch_json(url: str):
     req = urllib.request.Request(url, headers={"User-Agent": "DJMAX-Mac-Installer/0.1"})
     with urllib.request.urlopen(req, timeout=20) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
-wine_rel = fetch_json("https://api.github.com/repos/Gcenx/macOS_Wine_builds/releases/latest")
-dxmt_rel = fetch_json("https://api.github.com/repos/3Shain/dxmt/releases/latest")
+def fetch_release(repo: str, pinned_tag: str):
+    if not use_latest and pinned_tag:
+        return fetch_json(f"https://api.github.com/repos/{repo}/releases/tags/{pinned_tag}")
+    return fetch_json(f"https://api.github.com/repos/{repo}/releases/latest")
+
+wine_rel = fetch_release("Gcenx/macOS_Wine_builds", pinned_wine_tag)
+dxmt_rel = fetch_release("3Shain/dxmt", pinned_dxmt_tag)
 
 wine_asset = None
 for a in wine_rel.get("assets", []):

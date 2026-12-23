@@ -17,6 +17,7 @@ export PATH="/opt/homebrew/bin:$WINE_DIR/bin:$PATH"
 
 echo "==> [1/2] Building x86_64-unix/maccoreasio.so (macOS CoreAudio Real-Time UnixLib)..."
 clang -arch x86_64 -O3 -Wall -Wextra -Werror -fPIC -shared \
+  -install_name @rpath/maccoreasio.so \
   -o "$BUILD_DIR/maccoreasio.so" \
   "$SCRIPT_DIR/unix_coreaudio.c" \
   -framework CoreAudio -framework AudioToolbox -framework CoreFoundation

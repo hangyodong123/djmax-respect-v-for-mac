@@ -300,4 +300,15 @@ struct DJMAXCoreTests {
             Issue.record("Failed to open initial HUD log handle")
         }
     }
+
+    @Test("PrebuiltEngineRelease resolves pinned GitHub Release URLs and parses SHA-256 checksums")
+    func testPrebuiltEngineReleaseMetadata() {
+        let rel = PrebuiltEngineRelease.pinned(tag: "v0.1.0")
+        #expect(rel.archiveURL.absoluteString == "https://github.com/hangyodong123/djmax-respect-v-for-mac/releases/download/v0.1.0/djmax-mac-engine-v0.1.0.tar.xz")
+        #expect(rel.checksumURL.absoluteString == "https://github.com/hangyodong123/djmax-respect-v-for-mac/releases/download/v0.1.0/djmax-mac-engine-v0.1.0.tar.xz.sha256")
+
+        let validLine = "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0  djmax-mac-engine-v0.1.0.tar.xz\n"
+        #expect(PrebuiltEngineRelease.parseSHA256Checksum(from: validLine) == "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0")
+        #expect(PrebuiltEngineRelease.parseSHA256Checksum(from: "not-a-hash file.tar.xz") == nil)
+    }
 }

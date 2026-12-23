@@ -12,6 +12,8 @@ final class LauncherViewModel: ObservableObject {
     @Published var isSteamInstalled: Bool = false
     @Published var isBusy: Bool = false
     @Published var isGameRunning: Bool = false
+    @Published var engineInstallPhase: String?
+    @Published var engineInstallFraction: Double?
     @Published var showAdvancedSettings: Bool = false
     @Published var showInGameGuidePopover: Bool = false
     @Published var consoleLogs: [String] = []
@@ -179,6 +181,40 @@ final class LauncherViewModel: ObservableObject {
             appendLog("[Storage 오류] \(error.localizedDescription)")
         }
         refreshTelemetry()
+    }
+
+    var isEngineReady: Bool {
+        engineStatus?.patchedWineAvailable == true || engineStatus?.baselineWineAvailable == true
+    }
+
+    /// One-click prebuilt custom engine installer from GitHub Releases (no Homebrew or terminal required).
+    func installPrebuiltEngine() {
+        guard !isBusy && !isGameRunning else { return }
+        saveConfig()
+        isBusy = true
+        engineInstallPhase = "저지연 엔진 다운로드 준비 중..."
+        engineInstallFraction = 0.02
+        appendLog("GitHub 릴리즈에서 커스텀 저지연 엔진(Wine + DXMT + MacCoreASIO) 원클릭 설치 시작...")
+
+        let onProgress: @Sendable (EngineInstallProgress) -> Void = { [weak self] progress in
+            Task { @MainActor [weak self] in
+                self?.engineInstallPhase = progress.phase
+                self?.engineInstallFraction = progress.fraction
+            }
+        }
+        Task { [weak self] in
+            do {
+                let logs = try await EngineManager.downloadAndInstallPrebuiltEngine(progress: onProgress)
+                guard let self else { return }
+                logs.forEach { self.appendLog($0) }
+            } catch {
+                self?.appendLog("[엔진 설치 오류] \(error.localizedDescription)")
+            }
+            self?.engineInstallPhase = nil
+            self?.engineInstallFraction = nil
+            self?.isBusy = false
+            self?.refreshTelemetry()
+        }
     }
 
     /// One-click initial setup: ensures Bottle is provisioned and installs Steam if missing.
@@ -799,36 +835,70 @@ struct ContentView: View {
         }
     }
 
-    // MARK: - Storage & Initial Steam Readiness Card
+    // MARK: - Storage & Initial Engine / Steam Readiness Card
 
     private var quickSetupOrReadyCard: some View {
         let availGiB = BottleManager.queryAvailableGiB(at: vm.config.steamLibraryPath)
-        return HStack(spacing: 14) {
-            Image(systemName: vm.isSteamInstalled ? "checkmark.seal.fill" : "arrow.down.circle.fill")
-                .font(.title2)
-                .foregroundStyle(vm.isSteamInstalled ? .green : .accentColor)
+        let engineReady = vm.isEngineReady
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                Image(systemName: !engineReady ? "shippingbox.and.arrow.backward.fill" : (vm.isSteamInstalled ? "checkmark.seal.fill" : "arrow.down.circle.fill"))
+                    .font(.title2)
+                    .foregroundStyle(!engineReady ? Color.accentColor : (vm.isSteamInstalled ? .green : .accentColor))
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(vm.isSteamInstalled ? "정품 Steam 연동 준비 완료" : "최초 1회: Steam 설치 및 게임 저장 위치 확인")
-                    .font(.subheadline.weight(.semibold))
-                Text(String(format: "게임 저장 위치 여유 공간: %.1f GiB (%@)",
-                            availGiB,
-                            vm.config.steamLibraryPath == LauncherPaths.defaultSteamLibraryURL.path ? "내장 기본 경로" : vm.config.steamLibraryPath))
-                    .font(.caption)
-                    .foregroundStyle(availGiB >= 115 ? Color.secondary : Color.orange)
-            }
-
-            Spacer()
-
-            Button("저장 폴더 변경 (외장 SSD)...") {
-                vm.chooseExternalLibraryFolder()
-            }
-
-            if !vm.isSteamInstalled {
-                Button("원클릭 Steam 설치") {
-                    vm.setupBottleAndSteam()
+                VStack(alignment: .leading, spacing: 3) {
+                    if !engineReady {
+                        Text("1단계 (최초 1회): 디제이맥스 전용 저지연 엔진 설치")
+                            .font(.subheadline.weight(.semibold))
+                        Text(vm.engineInstallPhase ?? "터미널이나 컴파일 없이 GitHub에서 검증된 엔진(Wine + DXMT + MacCoreASIO)을 바로 받아 설치합니다.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(vm.isSteamInstalled ? "정품 Steam 연동 준비 완료" : "2단계 (최초 1회): Steam 설치 및 게임 저장 위치 확인")
+                            .font(.subheadline.weight(.semibold))
+                        Text(String(format: "게임 저장 위치 여유 공간: %.1f GiB (%@)",
+                                    availGiB,
+                                    vm.config.steamLibraryPath == LauncherPaths.defaultSteamLibraryURL.path ? "내장 기본 경로" : vm.config.steamLibraryPath))
+                            .font(.caption)
+                            .foregroundStyle(availGiB >= 115 ? Color.secondary : Color.orange)
+                    }
                 }
-                .disabled(vm.isBusy)
+
+                Spacer()
+
+                if !engineReady {
+                    Button("원클릭 엔진 설치") {
+                        vm.installPrebuiltEngine()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(vm.isBusy)
+                } else {
+                    Button("저장 폴더 변경 (외장 SSD)...") {
+                        vm.chooseExternalLibraryFolder()
+                    }
+
+                    if !vm.isSteamInstalled {
+                        Button("원클릭 Steam 설치") {
+                            vm.setupBottleAndSteam()
+                        }
+                        .disabled(vm.isBusy)
+                    }
+                }
+            }
+
+            if let phase = vm.engineInstallPhase {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let fraction = vm.engineInstallFraction {
+                        ProgressView(value: fraction)
+                            .progressViewStyle(.linear)
+                    } else {
+                        ProgressView()
+                            .progressViewStyle(.linear)
+                    }
+                    Text(phase)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .padding(14)
@@ -1016,18 +1086,20 @@ struct ContentView: View {
                     vm.setupBottleAndSteam()
                 }
             }
-            .disabled(vm.isBusy || vm.isGameRunning)
+            .disabled(vm.isBusy || vm.isGameRunning || !vm.isEngineReady)
 
             Button {
-                if vm.isSteamInstalled {
+                if !vm.isEngineReady {
+                    vm.installPrebuiltEngine()
+                } else if vm.isSteamInstalled {
                     vm.launchGame(steamOnly: false)
                 } else {
                     vm.setupBottleAndSteam()
                 }
             } label: {
                 Label(
-                    vm.isGameRunning ? "플레이 중 (저지연 부스터 ON)" : (vm.isSteamInstalled ? "DJMAX RESPECT V 실행" : "Steam 설치 및 시작"),
-                    systemImage: "play.fill"
+                    !vm.isEngineReady ? (vm.isBusy ? "엔진 설치 중..." : "1단계: 저지연 엔진 설치") : (vm.isGameRunning ? "플레이 중 (저지연 부스터 ON)" : (vm.isSteamInstalled ? "DJMAX RESPECT V 실행" : "2단계: Steam 설치 및 시작")),
+                    systemImage: !vm.isEngineReady ? "arrow.down.circle.fill" : "play.fill"
                 )
                 .font(.headline)
                 .padding(.horizontal, 16)
