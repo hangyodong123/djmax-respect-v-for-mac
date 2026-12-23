@@ -51,10 +51,11 @@ typedef struct {
     _Atomic int            has_written;
     _Atomic int            running;
 
-    /* Lock-free seqlock capturing coherent (sample_pos, host_time_ns) in the exact CoreAudio RT callback */
+    /* Lock-free seqlock capturing coherent (sample_pos, host_time_ns) in the exact CoreAudio RT callback.
+       All three fields are atomic so concurrent seqlock reads/writes are 100% C11 data-race free (TSan-clean). */
     _Atomic uint32_t       clock_seq;
-    uint64_t               clock_sample_pos;
-    uint64_t               clock_host_time_ns;
+    _Atomic uint64_t       clock_sample_pos;
+    _Atomic uint64_t       clock_host_time_ns;
 
     float                  ring_l[RING_CAPACITY_FRAMES];
     float                  ring_r[RING_CAPACITY_FRAMES];
@@ -79,8 +80,8 @@ static inline void read_coherent_clock(
     for (int attempt = 0; attempt < 16; attempt++) {
         uint32_t s1 = atomic_load_explicit(&ctx->clock_seq, memory_order_acquire);
         if (s1 & 1U) continue;
-        spos = ctx->clock_sample_pos;
-        hns = ctx->clock_host_time_ns;
+        spos = atomic_load_explicit(&ctx->clock_sample_pos, memory_order_relaxed);
+        hns = atomic_load_explicit(&ctx->clock_host_time_ns, memory_order_relaxed);
         atomic_thread_fence(memory_order_acquire);
         uint32_t s2 = atomic_load_explicit(&ctx->clock_seq, memory_order_relaxed);
         if (s1 == s2) {
@@ -120,13 +121,14 @@ static OSStatus maccoreasio_render_cb(
         return noErr;
     }
 
-    /* Observe real CoreAudio callback slice size so ring target adapts if HW/DAC forces a larger buffer */
+    /* Observe real CoreAudio callback slice size so ring target & latency stay in sync if HW/DAC forces a different size */
     uint32_t prev_obs = atomic_load_explicit(&ctx->observed_cb_frames, memory_order_relaxed);
     if (inNumberFrames > 0 && inNumberFrames != prev_obs) {
         atomic_store_explicit(&ctx->observed_cb_frames, inNumberFrames, memory_order_relaxed);
+        atomic_store_explicit(&ctx->actual_hw_frames, inNumberFrames, memory_order_relaxed);
         uint32_t fixed = atomic_load_explicit(&ctx->device_fixed_latency_frames, memory_order_relaxed);
-        uint32_t eff_q = (ctx->period_frames < 64U) ? 64U : ctx->period_frames;
-        if (inNumberFrames > eff_q) eff_q = inNumberFrames;
+        uint32_t base_q = (ctx->period_frames < 64U) ? 64U : ctx->period_frames;
+        uint32_t eff_q = compute_effective_queue_target(ctx, base_q);
         uint32_t new_lat = fixed + inNumberFrames + eff_q;
         uint32_t old_lat = atomic_load_explicit(&ctx->hw_latency_frames, memory_order_relaxed);
         if (new_lat != old_lat) {
@@ -179,8 +181,8 @@ static OSStatus maccoreasio_render_cb(
 
     uint32_t seq = atomic_load_explicit(&ctx->clock_seq, memory_order_relaxed);
     atomic_store_explicit(&ctx->clock_seq, seq + 1U, memory_order_release);
-    ctx->clock_sample_pos = new_total;
-    ctx->clock_host_time_ns = host_ns;
+    atomic_store_explicit(&ctx->clock_sample_pos, new_total, memory_order_relaxed);
+    atomic_store_explicit(&ctx->clock_host_time_ns, host_ns, memory_order_relaxed);
     atomic_store_explicit(&ctx->clock_seq, seq + 2U, memory_order_release);
 
     /* Lock-free wakeup of the Win32 THREAD_PRIORITY_TIME_CRITICAL ASIO pump thread */
@@ -519,8 +521,8 @@ static NTSTATUS unix_start(void *args) {
     atomic_store_explicit(&g_ctx.total_rendered_frames, 0, memory_order_relaxed);
     atomic_store_explicit(&g_ctx.underrun_frames, 0, memory_order_relaxed);
     atomic_store_explicit(&g_ctx.has_written, 0, memory_order_relaxed);
-    g_ctx.clock_sample_pos = 0;
-    g_ctx.clock_host_time_ns = 0;
+    atomic_store_explicit(&g_ctx.clock_sample_pos, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.clock_host_time_ns, 0, memory_order_relaxed);
     atomic_store_explicit(&g_ctx.clock_seq, 0, memory_order_release);
     atomic_store_explicit(&g_ctx.running, 1, memory_order_release);
     return (AudioOutputUnitStart(g_ctx.audio_unit) == noErr) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;

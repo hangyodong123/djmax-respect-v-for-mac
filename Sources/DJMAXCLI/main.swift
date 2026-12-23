@@ -131,6 +131,20 @@ struct DJMAXCLI {
             print("[Launch] 실행됨 (PID \(proc.processIdentifier))...")
             if steamOnly {
                 while proc.isRunning || BottleManager.isProcessRunning(matching: "steam.exe") {
+                    if let directGamePID = BottleManager.matchingProcessIDs(matching: "DJMAX RESPECT V.exe").first {
+                        print("[Launch] Steam 내부 실행 감지 (PID \(directGamePID)) -> 저지연 부스터 적용")
+                        WatchdogGuard.applySessionOptimizations(config: cfg).forEach { print($0) }
+                        BottleManager.boostWineGameProcessPriority().forEach { print($0) }
+                        let isolator = BottleManager.SteamHelperIsolator(
+                            initialPIDs: BottleManager.matchingProcessIDs(matching: "steamwebhelper.exe")
+                        )
+                        await BottleManager.waitForProcessExit(pid: directGamePID, periodicIntervalSeconds: 20.0) {
+                            _ = isolator.isolateNewlySpawned()
+                        }
+                        WatchdogGuard.recoverIfNeeded().forEach { print($0) }
+                        BottleManager.restoreSteamWebHelperPriority()
+                        continue
+                    }
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
                 }
             } else {

@@ -10,7 +10,7 @@ Apple Silicon(M1 ~ M4) 맥북에서 **《디제이맥스 리스펙트 V (DJMAX R
 
 1. **`MacCoreASIO` 네이티브 ASIO 2.3 드라이버 (`driver/maccoreasio/`)**
    - `F10 -> SOUND -> ASIO`에서 `DJMAX Mac CoreASIO`를 직접 선택할 수 있는 Wine builtin COM 드라이버(`maccoreasio.dll` + `maccoreasio.so`)입니다.
-   - macOS CoreAudio 실시간 스레드에 32 / 64 / 128 Samples(48,000 Hz)로 직결해 실측 `3.58ms` 하드웨어 출력 지연을 달성하면서도, Discord·YouTube 소리를 음소거하지 않습니다.
+   - macOS CoreAudio 실시간 스레드에 32 / 64 / 128 Samples(48,000 Hz)로 직결해 드라이버·HAL 버퍼 구간 기준 `3.58ms`(64 Samples) 저지연을 달성하면서도, Discord·YouTube 소리를 음소거하지 않습니다. (참고: 맥북 내장 스피커는 Apple 자체 스피커 DSP 스트림 지연 `+14.38ms`가 추가되므로, 3.5mm 유선 이어폰/DAC 사용 시 가장 짧습니다.)
 2. **커스텀 CrossOver 26.3.0 오픈소스 Wine + DXMT Metal 엔진 (`scripts/patches/`)**
    - `01-winecoreaudio-lowlatency-period.patch`: 기본 Wine 오디오 버퍼 하한(5~10ms)을 `DJMAX_AUDIO_PERIOD_FRAMES`(0.67~2.67ms)로 축소
    - `02-kernelbase-steam-inproc-gpu.patch`: Steam 원본 파일 수정 없이 `steamwebhelper.exe`에 `--in-process-gpu`를 자동 적용해 DXMT 환경의 Steam 로그인 검은 화면 해결
@@ -68,7 +68,7 @@ open "dist/DJMAX Launcher.app"
 
 ## 실측 검증 결과 (MacBook Pro M4 Pro · 48GB)
 
-* **오디오 지연 (`MacCoreASIO` + 실제 `fmodstudio.dll`):** `64 Samples` 기준 `3.58ms`, `32 Samples` 기준 `2.92ms` (기존 WASAPI 512 대비 약 `64ms` 단축)
+* **오디오 지연 (`MacCoreASIO` + 실제 `fmodstudio.dll`):** 드라이버·HAL 버퍼 기준 `64 Samples = 3.58ms`, `32 Samples = 2.92ms` (맥북 내장 스피커 자체 Apple DSP 스트림 지연 `+14.38ms` 포함 총 보고 지연 `19.29ms`, 유선 이어폰/DAC 연결 시 DSP 지연 제거)
 * **키 입력 경로 (`04-winemac-raw-key-fastpath.patch`):** `ImmProcessKey` 호출당 `95.29us -> 63.15us` (약 34% 단축), 9키 동시입력 및 좌·우 Shift 독립 인식 통과
 * **렌더링 · 스케줄링 (`DXMT v0.81` + Steam 오버레이 차단 + P/E 코어 격리):** 창모드 `1800 x 1013` · `120 fps` (또는 `240 fps`: `245~260 FPS`, GPU `0.52~0.83ms`), `DJMAX RESPECT V.exe`·`wineserver`에 macOS Tier-0 P-코어 우선순위(`taskpolicy -B -t 0 -l 0`) 적용 및 `steamwebhelper.exe` E-코어 격리(`-b -t 5 -l 5`, 종료 시 자동 원복)
 * **실제 플레이 검증:** 맥북 내장 키보드·스피커 · 창모드 `1800 x 1013` · `120 fps` · `MacCoreASIO 64 Samples` 환경 `4B SC` **`99.98% MAX COMBO`** (`MAX 100%` 1003 / `90%` 2 / `80%` 이하 0 / `BREAK` 0)

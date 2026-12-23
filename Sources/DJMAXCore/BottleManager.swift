@@ -438,9 +438,10 @@ public struct BottleManager {
 
         let capacity = Int(estimatedCount) + 64
         var pids = [pid_t](repeating: 0, count: capacity)
-        let bytesWritten = proc_listallpids(&pids, Int32(capacity * MemoryLayout<pid_t>.stride))
-        guard bytesWritten > 0 else { return [] }
-        let actualCount = Int(bytesWritten) / MemoryLayout<pid_t>.stride
+        // Note: proc_listallpids() returns the NUMBER OF PIDs (not bytes!), unlike proc_listpids().
+        let pidCount = proc_listallpids(&pids, Int32(capacity * MemoryLayout<pid_t>.stride))
+        guard pidCount > 0 else { return [] }
+        let actualCount = min(Int(pidCount), capacity)
 
         let lowerPattern = pattern.lowercased()
         let isExeTarget = lowerPattern.hasSuffix(".exe")

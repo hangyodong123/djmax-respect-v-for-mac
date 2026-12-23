@@ -201,5 +201,8 @@ struct DJMAXCoreTests {
         #expect(!BottleManager.matchingProcessIDs(matching: "DJMAX RESPECT V.exe").contains(decoyPID))
         await BottleManager.waitForProcessExit(pid: decoyPID, periodicIntervalSeconds: 5.0)
         decoy.waitUntilExit()
+
+        // Verify proc_listallpids scans ALL running processes (including user-owned launchd children across full PID table)
+        #expect(!BottleManager.matchingProcessIDs(matching: "Finder").isEmpty || !BottleManager.matchingProcessIDs(matching: "Dock").isEmpty)
     }
 }

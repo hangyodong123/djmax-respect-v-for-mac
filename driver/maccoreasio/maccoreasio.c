@@ -182,6 +182,8 @@ struct IMacCoreASIO {
     uint32_t       input_latency;
     uint32_t       output_latency;
     uint32_t       last_latency_epoch;
+    uint64_t       asio_sample_pos;
+    uint64_t       last_emitted_ns;
     int            initialized;
     int            buffers_created;
     volatile LONG  running;
@@ -249,15 +251,40 @@ static DWORD WINAPI asio_pump_thread_proc(LPVOID param) {
             }
         }
 
-        /* Ask host (FMOD / DJMAX) to fill double-buffer slot `toggle` with coherent CoreAudio (samplePos, hostTime) */
+        /* Advance per-ASIO-block sample counter & interpolate hardware mHostTime so smaller ASIO blocks
+           (e.g. ASIO 32 over CoreAudio 64, or ASIO 64 over CoreAudio 128) NEVER emit duplicate timestamps. */
+        self->asio_sample_pos += self->buffer_frames;
+        uint64_t ts_ns = 0;
+        if (wp.out_host_time_ns > 0 && self->sample_rate > 0.0) {
+            int64_t delta_frames = (int64_t)self->asio_sample_pos - (int64_t)wp.out_sample_pos;
+            if (delta_frames > 4096) delta_frames = 4096;
+            if (delta_frames < -4096) delta_frames = -4096;
+            int64_t delta_ns = (int64_t)(((double)delta_frames * 1000000000.0) / self->sample_rate);
+            if (delta_ns >= 0) {
+                ts_ns = wp.out_host_time_ns + (uint64_t)delta_ns;
+            } else {
+                uint64_t back = (uint64_t)(-delta_ns);
+                ts_ns = (wp.out_host_time_ns > back) ? (wp.out_host_time_ns - back) : 0;
+            }
+        } else {
+            ts_ns = now_nanoseconds(self->qpc_freq);
+        }
+        if (self->last_emitted_ns > 0 && ts_ns <= self->last_emitted_ns) {
+            uint64_t block_ns = (self->sample_rate > 0.0)
+                ? (uint64_t)(((double)self->buffer_frames * 1000000000.0) / self->sample_rate)
+                : 1000000ULL;
+            ts_ns = self->last_emitted_ns + (block_ns ? block_ns : 1ULL);
+        }
+        self->last_emitted_ns = ts_ns;
+
+        /* Ask host (FMOD / DJMAX) to fill double-buffer slot `toggle` with strictly monotonic (samplePos, hostTime) */
         if (self->use_time_info && self->callbacks.bufferSwitchTimeInfo) {
             ASIOTime t;
             memset(&t, 0, sizeof(t));
             t.timeInfo.speed = 1.0;
             t.timeInfo.sampleRate = self->sample_rate;
-            uint64_t ts_ns = wp.out_host_time_ns ? wp.out_host_time_ns : now_nanoseconds(self->qpc_freq);
             split_u64(ts_ns, &t.timeInfo.systemTime.hi, &t.timeInfo.systemTime.lo);
-            split_u64(wp.out_sample_pos, &t.timeInfo.samplePosition.hi, &t.timeInfo.samplePosition.lo);
+            split_u64(self->asio_sample_pos, &t.timeInfo.samplePosition.hi, &t.timeInfo.samplePosition.lo);
             t.timeInfo.flags = kSystemTimeValid | kSamplePositionValid | kSampleRateValid | kSpeedValid;
             self->callbacks.bufferSwitchTimeInfo(&t, toggle, ASIOTrue);
         } else if (self->callbacks.bufferSwitch) {
@@ -340,6 +367,9 @@ static void STDMETHODCALLTYPE asio_getErrorMessage(IMacCoreASIO *This, char *str
 static ASIOError STDMETHODCALLTYPE asio_start(IMacCoreASIO *This) {
     if (!This->buffers_created) return ASE_NotPresent;
     if (InterlockedCompareExchange(&This->running, 1, 0) != 0) return ASE_OK;
+
+    This->asio_sample_pos = 0;
+    This->last_emitted_ns = 0;
 
     if (WINE_UNIX_CALL(unix_asio_start, NULL) != 0) {
         InterlockedExchange(&This->running, 0);

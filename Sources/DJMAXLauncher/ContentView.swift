@@ -278,6 +278,50 @@ final class LauncherViewModel: ObservableObject {
                     activateWineProcess(pid: steamPID)
                     activatedSteam = true
                 }
+                // If the user launches DJMAX directly from inside the Steam UI, automatically apply
+                // the full low-latency booster (Watchdog, ABC lock, Tier-0 P-core, E-core isolation)!
+                if let directGamePID = BottleManager.matchingProcessIDs(matching: "DJMAX RESPECT V.exe").first {
+                    appendLog("[DJMAX] Steam 내부 실행 감지 (PID \(directGamePID)) -> 저지연 부스터 자동 적용")
+                    let optLogs = WatchdogGuard.applySessionOptimizations(config: config)
+                    optLogs.forEach { appendLog($0) }
+                    if config.engineTrack == .stockBaseline || !config.rawKeyFastpath {
+                        activeActivityToken = InputOptimizer.beginLatencyCriticalActivity()
+                    }
+                    let prioLogs = BottleManager.boostWineGameProcessPriority()
+                    prioLogs.forEach { appendLog($0) }
+                    let isolator = BottleManager.SteamHelperIsolator(
+                        initialPIDs: BottleManager.matchingProcessIDs(matching: "steamwebhelper.exe")
+                    )
+                    await waitForMainWindow(of: directGamePID, maxWaitSeconds: 15)
+                    activateWineProcess(pid: directGamePID)
+                    var hidForDirectLaunch = false
+                    if config.hideOtherAppsOnLaunch {
+                        hideBackgroundAppsForGameplay()
+                        NSApp.hide(nil)
+                        hidForDirectLaunch = true
+                    }
+                    await BottleManager.waitForProcessExit(pid: directGamePID, periodicIntervalSeconds: 20.0) { [weak self] in
+                        let newlyIsolated = isolator.isolateNewlySpawned()
+                        if !newlyIsolated.isEmpty {
+                            Task { @MainActor [weak self] in
+                                self?.appendLog("[E-코어 격리] 추가 실행된 steamwebhelper.exe \(newlyIsolated.count)개 백그라운드 격리 완료")
+                            }
+                        }
+                    }
+                    let restoreLogs = WatchdogGuard.recoverIfNeeded()
+                    restoreLogs.forEach { appendLog($0) }
+                    BottleManager.restoreSteamWebHelperPriority()
+                    if let token = activeActivityToken {
+                        InputOptimizer.endLatencyCriticalActivity(token)
+                        activeActivityToken = nil
+                    }
+                    if hidForDirectLaunch {
+                        NSApp.unhide(nil)
+                    }
+                    refreshTelemetry()
+                    appendLog("[DJMAX 종료] Steam 실행 세션의 macOS 오디오·키보드 입력기 설정이 복구되었습니다.")
+                    continue
+                }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
         } else {

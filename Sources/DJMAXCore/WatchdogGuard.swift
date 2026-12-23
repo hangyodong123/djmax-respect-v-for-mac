@@ -47,10 +47,15 @@ public struct SystemRestoreJournal: Codable, Sendable {
 /// Even if the game or launcher crashes or is force-quit, calling `recoverIfNeeded()` on next launch
 /// (or on process termination) restores the user's Korean/English IME, PressAndHold, and per-device sample rates 100%.
 public struct WatchdogGuard {
+    private static let journalLock = NSLock()
+
     public static func applySessionOptimizations(config: LauncherConfig, journalURL: URL = LauncherPaths.restoreJournalURL) -> [String] {
+        journalLock.lock()
+        defer { journalLock.unlock() }
+
         var logs: [String] = []
         // First recover any stale session left behind by an abnormal exit
-        let recovered = recoverIfNeeded(journalURL: journalURL)
+        let recovered = recoverIfNeededUnlocked(journalURL: journalURL)
         logs.append(contentsOf: recovered)
 
         var journal = SystemRestoreJournal()
@@ -119,6 +124,9 @@ public struct WatchdogGuard {
         config: LauncherConfig,
         journalURL: URL = LauncherPaths.restoreJournalURL
     ) -> [String] {
+        journalLock.lock()
+        defer { journalLock.unlock() }
+
         guard let deviceID = try? AudioOptimizer.defaultOutputDeviceID() else { return [] }
         guard FileManager.default.fileExists(atPath: journalURL.path),
               let data = try? Data(contentsOf: journalURL),
@@ -162,6 +170,12 @@ public struct WatchdogGuard {
 
     @discardableResult
     public static func recoverIfNeeded(journalURL: URL = LauncherPaths.restoreJournalURL) -> [String] {
+        journalLock.lock()
+        defer { journalLock.unlock() }
+        return recoverIfNeededUnlocked(journalURL: journalURL)
+    }
+
+    private static func recoverIfNeededUnlocked(journalURL: URL) -> [String] {
         guard FileManager.default.fileExists(atPath: journalURL.path),
               let data = try? Data(contentsOf: journalURL),
               let journal = try? JSONDecoder().decode(SystemRestoreJournal.self, from: data) else {
