@@ -194,6 +194,9 @@ struct IMacCoreASIO {
     int            initialized;
     int            buffers_created;
     volatile LONG  running;
+    volatile LONG  release_requested;
+    volatile LONG  thread_exiting;
+    volatile LONG  cleanup_claimed;
     int            use_time_info;
     int            channel_active[MACCOREASIO_MAX_CHANNELS];
     int32_t       *out_bufs[MACCOREASIO_MAX_CHANNELS][2];
@@ -326,12 +329,12 @@ static DWORD WINAPI asio_pump_thread_proc(LPVOID param) {
     }
 
     if (InterlockedCompareExchange(&self->running, 0, 0) == 0) {
-        return 0;
+        goto exit_thread;
     }
     if (WINE_UNIX_CALL(unix_asio_start, NULL) != 0) {
         lstrcpynA(self->error_msg, "CoreAudio AudioOutputUnitStart failed", sizeof(self->error_msg));
         InterlockedExchange(&self->running, 0);
-        return 0;
+        goto exit_thread;
     }
 
     while (InterlockedCompareExchange(&self->running, 0, 0) != 0) {
@@ -360,6 +363,37 @@ static DWORD WINAPI asio_pump_thread_proc(LPVOID param) {
         pump_one_asio_block(self, toggle, wp.out_sample_pos, wp.out_host_time_ns, wp.out_underrun_frames);
         toggle ^= 1;
     }
+
+exit_thread:
+    /* Dekker barrier with asio_Release(): if COM owner already released & timed out, this thread
+       owns deferred buffer/object/DLL-ref cleanup so DllCanUnloadNow() never returns S_OK early and nothing leaks. */
+    InterlockedExchange(&self->thread_exiting, 1);
+    if (InterlockedCompareExchange(&self->release_requested, 0, 0) != 0 &&
+        InterlockedCompareExchange(&self->cleanup_claimed, 1, 0) == 0) {
+        WINE_UNIX_CALL(unix_asio_stop, NULL);
+        if (self->buffers_created) {
+            WINE_UNIX_CALL(unix_asio_close, NULL);
+            for (int ch = 0; ch < MACCOREASIO_MAX_CHANNELS; ch++) {
+                for (int b = 0; b < 2; b++) {
+                    if (self->out_bufs[ch][b]) {
+                        HeapFree(GetProcessHeap(), 0, self->out_bufs[ch][b]);
+                        self->out_bufs[ch][b] = NULL;
+                    }
+                }
+                self->channel_active[ch] = 0;
+            }
+            self->buffers_created = 0;
+        }
+        if (self->pump_thread) {
+            CloseHandle(self->pump_thread);
+            self->pump_thread = NULL;
+        }
+        DeleteCriticalSection(&self->clock_cs);
+        DeleteCriticalSection(&self->state_cs);
+        HeapFree(GetProcessHeap(), 0, self);
+        InterlockedDecrement(&g_dll_refs); /* COM object ref */
+    }
+    InterlockedDecrement(&g_dll_refs); /* pump_thread active ref */
     return 0;
 }
 
@@ -386,11 +420,42 @@ static ULONG STDMETHODCALLTYPE asio_Release(IMacCoreASIO *This) {
     ULONG r = (ULONG)InterlockedDecrement(&This->ref_count);
     if (r == 0) {
         if (asio_disposeBuffers(This) == ASE_OK && This->pump_thread == NULL) {
-            DeleteCriticalSection(&This->clock_cs);
-            DeleteCriticalSection(&This->state_cs);
-            HeapFree(GetProcessHeap(), 0, This);
+            if (InterlockedCompareExchange(&This->cleanup_claimed, 1, 0) == 0) {
+                DeleteCriticalSection(&This->clock_cs);
+                DeleteCriticalSection(&This->state_cs);
+                HeapFree(GetProcessHeap(), 0, This);
+                InterlockedDecrement(&g_dll_refs);
+            }
+        } else {
+            /* Keep g_dll_refs elevated until pump_thread actually finishes; hand off cleanup atomically */
+            InterlockedExchange(&This->release_requested, 1);
+            if (InterlockedCompareExchange(&This->thread_exiting, 0, 0) != 0 &&
+                InterlockedCompareExchange(&This->cleanup_claimed, 1, 0) == 0) {
+                if (This->pump_thread) {
+                    WaitForSingleObject(This->pump_thread, 2000);
+                    CloseHandle(This->pump_thread);
+                    This->pump_thread = NULL;
+                }
+                WINE_UNIX_CALL(unix_asio_stop, NULL);
+                if (This->buffers_created) {
+                    WINE_UNIX_CALL(unix_asio_close, NULL);
+                    for (int ch = 0; ch < MACCOREASIO_MAX_CHANNELS; ch++) {
+                        for (int b = 0; b < 2; b++) {
+                            if (This->out_bufs[ch][b]) {
+                                HeapFree(GetProcessHeap(), 0, This->out_bufs[ch][b]);
+                                This->out_bufs[ch][b] = NULL;
+                            }
+                        }
+                        This->channel_active[ch] = 0;
+                    }
+                    This->buffers_created = 0;
+                }
+                DeleteCriticalSection(&This->clock_cs);
+                DeleteCriticalSection(&This->state_cs);
+                HeapFree(GetProcessHeap(), 0, This);
+                InterlockedDecrement(&g_dll_refs);
+            }
         }
-        InterlockedDecrement(&g_dll_refs);
     }
     return r;
 }
@@ -459,10 +524,15 @@ static ASIOError STDMETHODCALLTYPE asio_start(IMacCoreASIO *This) {
     This->published_valid = 0;
     LeaveCriticalSection(&This->clock_cs);
 
+    /* Hold a DLL reference for the lifetime of pump_thread so DllCanUnloadNow() stays S_FALSE until exit */
+    InterlockedExchange(&This->thread_exiting, 0);
+    InterlockedIncrement(&g_dll_refs);
+
     /* Launch pump thread first so it pre-fills initial FMOD audio blocks into the ring BEFORE
        calling AudioOutputUnitStart (avoids startup silence frames & deadlock with FMOD ASIOStart mutex). */
     This->pump_thread = CreateThread(NULL, 0, asio_pump_thread_proc, This, 0, NULL);
     if (!This->pump_thread) {
+        InterlockedDecrement(&g_dll_refs);
         InterlockedExchange(&This->running, 0);
         LeaveCriticalSection(&This->state_cs);
         return ASE_NoMemory;
@@ -608,8 +678,18 @@ static ASIOError STDMETHODCALLTYPE asio_createBuffers(
     if (!bufferInfos || !callbacks || numChannels <= 0 || bufferSize < 16 || bufferSize > MACCOREASIO_MAX_FRAMES) {
         return ASE_InvalidParameter;
     }
+
+    EnterCriticalSection(&This->state_cs);
     if (This->buffers_created) {
-        asio_disposeBuffers(This);
+        ASIOError dispose_err = asio_disposeBuffers(This);
+        if (dispose_err != ASE_OK) {
+            LeaveCriticalSection(&This->state_cs);
+            return dispose_err;
+        }
+    }
+    if (This->pump_thread != NULL) {
+        LeaveCriticalSection(&This->state_cs);
+        return ASE_HWMalfunction;
     }
 
     struct maccoreasio_open_params op;
@@ -618,6 +698,7 @@ static ASIOError STDMETHODCALLTYPE asio_createBuffers(
     op.preferred_frames = (uint32_t)bufferSize;
     if (WINE_UNIX_CALL(unix_asio_open, &op) != 0 || op.status != 0) {
         lstrcpynA(This->error_msg, "CoreAudio AudioUnit initialization failed", sizeof(This->error_msg));
+        LeaveCriticalSection(&This->state_cs);
         return ASE_HWMalfunction;
     }
 
@@ -648,7 +729,9 @@ static ASIOError STDMETHODCALLTYPE asio_createBuffers(
         This->out_bufs[ch][0] = (int32_t *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, bytes);
         This->out_bufs[ch][1] = (int32_t *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, bytes);
         if (!This->out_bufs[ch][0] || !This->out_bufs[ch][1]) {
+            This->buffers_created = 1;
             asio_disposeBuffers(This);
+            LeaveCriticalSection(&This->state_cs);
             return ASE_NoMemory;
         }
         bi->buffers[0] = This->out_bufs[ch][0];
@@ -657,12 +740,15 @@ static ASIOError STDMETHODCALLTYPE asio_createBuffers(
     }
 
     This->buffers_created = 1;
+    LeaveCriticalSection(&This->state_cs);
     return ASE_OK;
 }
 
 static ASIOError STDMETHODCALLTYPE asio_disposeBuffers(IMacCoreASIO *This) {
+    EnterCriticalSection(&This->state_cs);
     if (asio_stop(This) != ASE_OK || This->pump_thread != NULL) {
         /* Never free double-buffers while the pump thread is still alive */
+        LeaveCriticalSection(&This->state_cs);
         return ASE_HWMalfunction;
     }
     if (This->buffers_created) {
@@ -678,6 +764,7 @@ static ASIOError STDMETHODCALLTYPE asio_disposeBuffers(IMacCoreASIO *This) {
         }
         This->buffers_created = 0;
     }
+    LeaveCriticalSection(&This->state_cs);
     return ASE_OK;
 }
 
