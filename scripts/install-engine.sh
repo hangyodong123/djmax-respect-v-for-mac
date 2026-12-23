@@ -137,6 +137,7 @@ if [ -n "$DXMT_UNIX_SO" ]; then
   echo "    Overlaying DXMT ($DXMT_TAG) into Wine engine ($WINE_RES_ROOT)..."
   if [ -d "$DXMT_BASE_DIR/x86_64-unix" ] && [ -d "$WINE_RES_ROOT/lib/wine/x86_64-unix" ]; then
     cp -fp "$DXMT_BASE_DIR/x86_64-unix/"* "$WINE_RES_ROOT/lib/wine/x86_64-unix/"
+    chmod 755 "$WINE_RES_ROOT/lib/wine/x86_64-unix/winemetal.so" 2>/dev/null || true
   fi
   if [ -d "$DXMT_BASE_DIR/x86_64-windows" ] && [ -d "$WINE_RES_ROOT/lib/wine/x86_64-windows" ]; then
     cp -fp "$DXMT_BASE_DIR/x86_64-windows/"* "$WINE_RES_ROOT/lib/wine/x86_64-windows/"

@@ -16,6 +16,7 @@ final class LauncherViewModel: ObservableObject {
     @Published var consoleLogs: [String] = []
     private var activeActivityToken: NSObjectProtocol?
     private var powerStateObserver: NSObjectProtocol?
+    private var audioDeviceObserver: AudioOutputDeviceObserver?
 
     init() {
         let detected = HardwareDetector.detectCurrentMac()
@@ -44,9 +45,21 @@ final class LauncherViewModel: ObservableObject {
                     self.config.applyPlayMode(.autoOptimal, hardware: self.hardware)
                     self.saveConfig()
                 }
+                let hzLabel = self.config.targetRefreshRate > 0 ? "\(self.config.targetRefreshRate)Hz" : "제한 없음"
                 self.appendLog(self.hardware.isLowPowerMode
                     ? "[전원] macOS 저전력 모드 감지됨 -> 자동 최적 모드 60Hz · 128 Samples로 조정"
-                    : "[전원] macOS 저전력 모드 해제됨 -> 자동 최적 모드 \(self.config.targetRefreshRate)Hz · \(self.config.latencyPreset.audioPeriodFrames) Samples로 복귀")
+                    : "[전원] macOS 저전력 모드 해제됨 -> 자동 최적 모드 \(hzLabel) · \(self.config.latencyPreset.audioPeriodFrames) Samples로 복귀")
+            }
+        }
+
+        audioDeviceObserver = AudioOutputDeviceObserver { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.audioTelemetry = try? AudioOptimizer.probeDefaultOutputDevice()
+                if let audio = self.audioTelemetry {
+                    let suffix = audio.isBluetooth ? " (블루투스 지연 주의)" : String(format: " (%.1fms)", audio.totalEstimatedLatencyMs)
+                    self.appendLog("[오디오 변경] 출력 장치 감지: \(audio.deviceName)\(suffix)")
+                }
             }
         }
     }
@@ -96,7 +109,8 @@ final class LauncherViewModel: ObservableObject {
         hardware = HardwareDetector.detectCurrentMac()
         config.applyPlayMode(mode, hardware: hardware)
         saveConfig()
-        appendLog("[\(mode.title)] 적용 -> 버퍼 \(config.latencyPreset.audioPeriodFrames) Samples, 주사율 \(config.targetRefreshRate)Hz, \(config.audioBackend == .macCoreASIO ? "MacCoreASIO" : "WASAPI")")
+        let hzLabel = config.targetRefreshRate > 0 ? "\(config.targetRefreshRate)Hz" : "제한 없음"
+        appendLog("[\(mode.title)] 적용 -> 버퍼 \(config.latencyPreset.audioPeriodFrames) Samples, 주사율 \(hzLabel), \(config.audioBackend == .macCoreASIO ? "MacCoreASIO" : "WASAPI")")
     }
 
     func markCustomAndSave() {
@@ -228,21 +242,6 @@ final class LauncherViewModel: ObservableObject {
             let proc = try BottleManager.launchDJMAX(config: snapshot, launchSteamOnly: steamOnly)
             appendLog(steamOnly ? "[Steam] Steam 클라이언트 실행됨 (PID \(proc.processIdentifier))" : "[DJMAX] 저지연 부스터 적용 및 DJMAX RESPECT V 실행됨 (PID \(proc.processIdentifier))")
 
-            // Yield macOS Cooperative Activation so Steam / DJMAX rises cleanly in front of the launcher
-            Task { @MainActor in
-                for delayNs in [UInt64(2_000_000_000), UInt64(5_000_000_000), UInt64(8_000_000_000)] {
-                    try? await Task.sleep(nanoseconds: delayNs)
-                    let wineApps = NSWorkspace.shared.runningApplications.filter { app in
-                        let name = (app.localizedName ?? "").lowercased()
-                        return name.contains("wine") || name.contains("steam")
-                    }
-                    if let target = wineApps.last {
-                        NSApp.yieldActivation(to: target)
-                        target.activate(options: [.activateAllWindows])
-                    }
-                }
-            }
-
             Task { @MainActor [weak self] in
                 await self?.monitorRunningSession(launcherProc: proc, steamOnly: steamOnly)
             }
@@ -263,12 +262,18 @@ final class LauncherViewModel: ObservableObject {
         // When Steam is already running, `steam.exe -applaunch 960170` hands off via IPC and exits in ~1s.
         // Wait for the actual target process (DJMAX RESPECT V.exe or steam.exe) to finish before restoring IME/QoS!
         if steamOnly {
+            var activatedSteam = false
             while launcherProc.isRunning || BottleManager.isProcessRunning(matching: "steam.exe") {
+                if !activatedSteam, let steamPID = BottleManager.matchingProcessIDs(matching: "steam.exe").first {
+                    activateWineProcess(pid: steamPID)
+                    activatedSteam = true
+                }
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
         } else {
             var sawGame = false
-            for _ in 0..<45 {
+            // Allow up to 120s in case Steam performs a client update before launching DJMAX
+            for _ in 0..<120 {
                 if BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
                     sawGame = true
                     break
@@ -281,10 +286,19 @@ final class LauncherViewModel: ObservableObject {
             if sawGame {
                 let prioLogs = BottleManager.boostWineGameProcessPriority()
                 prioLogs.forEach { appendLog($0) }
+                var isolatedHelpers = Set(BottleManager.matchingProcessIDs(matching: "steamwebhelper.exe"))
+                if let gamePID = BottleManager.matchingProcessIDs(matching: "DJMAX RESPECT V.exe").first {
+                    activateWineProcess(pid: gamePID)
+                }
                 if config.hideOtherAppsOnLaunch {
                     hideBackgroundAppsForGameplay()
                 }
                 while BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
+                    // Isolate any late-spawning steamwebhelper.exe processes so they never stay on P-cores
+                    let newlyIsolated = BottleManager.isolateNewSteamWebHelpers(alreadyIsolated: &isolatedHelpers)
+                    if !newlyIsolated.isEmpty {
+                        appendLog("[E-코어 격리] 추가 실행된 steamwebhelper.exe \(newlyIsolated.count)개 백그라운드 격리 완료")
+                    }
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
                 }
             } else {
@@ -314,6 +328,12 @@ final class LauncherViewModel: ObservableObject {
         let ms = String(format: "%.2fms", (Double(frames) / 48_000.0) * 1000.0)
         let hz = preview.targetRefreshRate > 0 ? "\(preview.targetRefreshRate)Hz" : "무제한"
         return "\(frames) Samples (\(ms)) · \(hz) 직결"
+    }
+
+    private func activateWineProcess(pid: Int32) {
+        guard let target = NSRunningApplication(processIdentifier: pid) else { return }
+        NSApp.yieldActivation(to: target)
+        target.activate(options: [.activateAllWindows])
     }
 
     private func hideBackgroundAppsForGameplay() {

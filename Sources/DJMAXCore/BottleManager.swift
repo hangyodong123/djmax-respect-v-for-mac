@@ -482,6 +482,20 @@ public struct BottleManager {
         return logs
     }
 
+    /// Isolates any newly spawned `steamwebhelper.exe` processes not yet present in `knownPIDs`
+    /// onto Apple Silicon E-cores (`-b -t 5 -l 5`), returning the newly isolated PIDs.
+    @discardableResult
+    public static func isolateNewSteamWebHelpers(alreadyIsolated knownPIDs: inout Set<Int32>) -> [Int32] {
+        var newlyIsolated: [Int32] = []
+        for pid in matchingProcessIDs(matching: "steamwebhelper.exe") where !knownPIDs.contains(pid) {
+            if applyTaskPolicy(arguments: ["-b", "-t", "5", "-l", "5", "-p", String(pid)]) {
+                knownPIDs.insert(pid)
+                newlyIsolated.append(pid)
+            }
+        }
+        return newlyIsolated
+    }
+
     /// Restores `steamwebhelper.exe` back to normal scheduling tiers after DJMAX exits so Steam UI remains responsive.
     public static func restoreSteamWebHelperPriority() {
         for pid in matchingProcessIDs(matching: "steamwebhelper.exe") {

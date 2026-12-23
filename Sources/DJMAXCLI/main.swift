@@ -65,7 +65,8 @@ struct DJMAXCLI {
         let cfg = LauncherPaths.loadConfig()
         print("  • 오디오 백엔드      : \(cfg.audioBackend.displayName)")
         print("  • 버퍼 프리셋        : \(cfg.latencyPreset.displayName)")
-        print("  • 주사율 페이싱      : \(cfg.targetRefreshRate) Hz (DXMT_CONFIG=\"\(cfg.buildDXMTConfigString())\")")
+        let hzLabel = cfg.targetRefreshRate > 0 ? "\(cfg.targetRefreshRate) Hz" : "제한 없음"
+        print("  • 주사율 페이싱      : \(hzLabel) (DXMT_CONFIG=\"\(cfg.buildDXMTConfigString())\")")
         print("  • BGA 하드웨어 가속  : \(cfg.hardwareBGADecoding ? "ON (Apple VideoToolbox 저전력)" : "OFF")")
         print("  • Steam 경량 모드    : \(cfg.lightweightSteamMode ? "ON (백그라운드 발열 억제)" : "OFF")")
         print("  • 키보드 입력 소스   : 현재 \(InputOptimizer.currentInputSourceID() ?? "unknown") (게임 시 ABC 자동 잠금: \(cfg.lockASCIIInputSource ? "ON" : "OFF"))")
@@ -132,7 +133,7 @@ struct DJMAXCLI {
                 }
             } else {
                 var sawGame = false
-                for _ in 0..<45 {
+                for _ in 0..<120 {
                     if BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
                         sawGame = true
                         break
@@ -144,7 +145,9 @@ struct DJMAXCLI {
                 }
                 if sawGame {
                     BottleManager.boostWineGameProcessPriority().forEach { print($0) }
+                    var isolatedHelpers = Set(BottleManager.matchingProcessIDs(matching: "steamwebhelper.exe"))
                     while BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
+                        _ = BottleManager.isolateNewSteamWebHelpers(alreadyIsolated: &isolatedHelpers)
                         Thread.sleep(forTimeInterval: 1.5)
                     }
                 } else {

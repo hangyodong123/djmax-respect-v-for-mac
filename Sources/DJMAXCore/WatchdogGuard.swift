@@ -2,6 +2,7 @@ import Foundation
 
 public struct SystemRestoreJournal: Codable, Sendable {
     public var timestamp: Date
+    public var previousAudioDeviceID: UInt32?
     public var previousSampleRateHz: Double?
     public var previousBufferFrames: UInt32?
     public var previousInputSourceID: String?
@@ -10,6 +11,7 @@ public struct SystemRestoreJournal: Codable, Sendable {
 
     public init(
         timestamp: Date = Date(),
+        previousAudioDeviceID: UInt32? = nil,
         previousSampleRateHz: Double? = nil,
         previousBufferFrames: UInt32? = nil,
         previousInputSourceID: String? = nil,
@@ -17,6 +19,7 @@ public struct SystemRestoreJournal: Codable, Sendable {
         hadExplicitPressAndHoldValue: Bool = false
     ) {
         self.timestamp = timestamp
+        self.previousAudioDeviceID = previousAudioDeviceID
         self.previousSampleRateHz = previousSampleRateHz
         self.previousBufferFrames = previousBufferFrames
         self.previousInputSourceID = previousInputSourceID
@@ -37,10 +40,12 @@ public struct WatchdogGuard {
 
         var journal = SystemRestoreJournal()
         var modifiedAnything = false
+        let activeAudioDeviceID = try? AudioOptimizer.defaultOutputDeviceID()
+        journal.previousAudioDeviceID = activeAudioDeviceID
 
         if config.lockSampleRate48k {
             do {
-                let prevHz = try AudioOptimizer.setNominalSampleRate(48_000.0)
+                let prevHz = try AudioOptimizer.setNominalSampleRate(48_000.0, deviceID: activeAudioDeviceID)
                 journal.previousSampleRateHz = prevHz
                 modifiedAnything = true
                 if abs(prevHz - 48_000.0) < 1.0 {
@@ -55,7 +60,7 @@ public struct WatchdogGuard {
 
         do {
             let targetFrames = config.latencyPreset.audioPeriodFrames
-            let prevFrames = try AudioOptimizer.setIOBufferFrameSize(targetFrames)
+            let prevFrames = try AudioOptimizer.setIOBufferFrameSize(targetFrames, deviceID: activeAudioDeviceID)
             journal.previousBufferFrames = prevFrames
             modifiedAnything = true
             logs.append("[ASIO/CoreAudio] 하드웨어 오디오 버퍼 크기 \(prevFrames) -> \(targetFrames) Samples 설정 완료")
@@ -95,13 +100,13 @@ public struct WatchdogGuard {
 
         var logs: [String] = []
         if let prevHz = journal.previousSampleRateHz {
-            if (try? AudioOptimizer.setNominalSampleRate(prevHz)) != nil {
+            if (try? AudioOptimizer.setNominalSampleRate(prevHz, deviceID: journal.previousAudioDeviceID)) != nil {
                 logs.append("[Watchdog] CoreAudio 샘플레이트 원상복구 완료 (\(Int(prevHz)) Hz)")
             }
         }
 
         if let prevFrames = journal.previousBufferFrames {
-            if (try? AudioOptimizer.setIOBufferFrameSize(prevFrames)) != nil {
+            if (try? AudioOptimizer.setIOBufferFrameSize(prevFrames, deviceID: journal.previousAudioDeviceID)) != nil {
                 logs.append("[Watchdog] CoreAudio 버퍼 크기 원상복구 완료 (\(prevFrames) Samples)")
             }
         }

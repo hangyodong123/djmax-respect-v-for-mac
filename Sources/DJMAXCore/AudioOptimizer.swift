@@ -83,11 +83,11 @@ public struct AudioOptimizer {
         )
     }
 
-    /// Switches the active macOS output device nominal sample rate to 48,000 Hz (eliminating CoreAudio resampling filter lag)
-    /// and returns the previous sample rate so WatchdogGuard can restore it on exit.
+    /// Switches the specified (or active default) macOS output device nominal sample rate to `targetHz`
+    /// and returns the previous sample rate plus the exact device ID so WatchdogGuard restores the right hardware.
     @discardableResult
-    public static func setNominalSampleRate(_ targetHz: Double) throws -> Double {
-        let deviceID = try defaultOutputDeviceID()
+    public static func setNominalSampleRate(_ targetHz: Double, deviceID explicitDeviceID: AudioDeviceID? = nil) throws -> Double {
+        let deviceID = try explicitDeviceID ?? defaultOutputDeviceID()
         let previousHz = try nominalSampleRate(for: deviceID)
         if abs(previousHz - targetHz) < 1.0 {
             return previousHz
@@ -116,8 +116,8 @@ public struct AudioOptimizer {
     /// Requests a specific CoreAudio hardware I/O buffer size (e.g. 32 / 64 / 128 frames, matching ASIO buffer guides)
     /// clamped safely to the output device's supported min/max frame range, and returns the previous buffer size.
     @discardableResult
-    public static func setIOBufferFrameSize(_ requestedFrames: UInt32) throws -> UInt32 {
-        let deviceID = try defaultOutputDeviceID()
+    public static func setIOBufferFrameSize(_ requestedFrames: UInt32, deviceID explicitDeviceID: AudioDeviceID? = nil) throws -> UInt32 {
+        let deviceID = try explicitDeviceID ?? defaultOutputDeviceID()
         let previousFrames = try ioBufferFrameSize(for: deviceID)
         let (minFrames, maxFrames) = bufferFrameSizeRange(for: deviceID)
         let clamped = min(max(requestedFrames, minFrames), maxFrames)
@@ -287,6 +287,47 @@ public struct AudioOptimizer {
             deviceID: first,
             selector: kAudioStreamPropertyLatency,
             scope: kAudioObjectPropertyScopeGlobal
+        )
+    }
+}
+
+/// Observes macOS CoreAudio default output device changes (e.g. plugging in wired earphones,
+/// USB DACs, or AirPods) and notifies on the main queue so the launcher UI refreshes live.
+public final class AudioOutputDeviceObserver {
+    private var listenerBlock: AudioObjectPropertyListenerBlock?
+
+    public init(onChange: @escaping @Sendable () -> Void) {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let block: AudioObjectPropertyListenerBlock = { _, _ in
+            onChange()
+        }
+        let status = AudioObjectAddPropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            DispatchQueue.main,
+            block
+        )
+        if status == noErr {
+            self.listenerBlock = block
+        }
+    }
+
+    deinit {
+        guard let block = listenerBlock else { return }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectRemovePropertyListenerBlock(
+            AudioObjectID(kAudioObjectSystemObject),
+            &address,
+            DispatchQueue.main,
+            block
         )
     }
 }
