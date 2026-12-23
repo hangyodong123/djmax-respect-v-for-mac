@@ -61,6 +61,10 @@ final class LauncherViewModel: ObservableObject {
                     let suffix = audio.isBluetooth ? " (블루투스 지연 주의)" : String(format: " (%.1fms)", audio.totalEstimatedLatencyMs)
                     self.appendLog("[오디오 변경] 출력 장치 감지: \(audio.deviceName)\(suffix)")
                 }
+                if self.isGameRunning {
+                    let hotplugLogs = WatchdogGuard.recordAndOptimizeHotPluggedAudioDevice(config: self.config)
+                    hotplugLogs.forEach { self.appendLog($0) }
+                }
             }
         }
     }
@@ -791,14 +795,14 @@ struct ContentView: View {
                         Text("키보드 · 렌더링 · 디버그 토글")
                             .font(.subheadline.bold())
 
-                        Picker("수동 주사율 제한", selection: vm.customBinding(\.targetRefreshRate)) {
-                            Text("60 Hz").tag(60)
-                            Text("120 Hz (ProMotion)").tag(120)
-                            Text("125 Hz (120Hz 경계 밀림 방지)").tag(125)
-                            Text("144 Hz").tag(144)
-                            Text("240 Hz").tag(240)
-                            Text("제한 없음").tag(0)
+                        Picker("수동 주사율 제한 (DXMT)", selection: vm.customBinding(\.targetRefreshRate)) {
+                            Text("제한 없음 (권장 · Direct 직결)").tag(0)
+                            Text("60 Hz (저발열 · 약수)").tag(60)
+                            Text("120 Hz (Composited 주의)").tag(120)
+                            Text("144 Hz (외장 144Hz 모니터용)").tag(144)
+                            Text("240 Hz (외장 240Hz 모니터용)").tag(240)
                         }
+                        .help("DXMT 프레임 페이싱을 켜면 macOS 하드웨어 직결(Direct)이 풀릴 수 있어, 평소엔 '제한 없음'을 두고 인게임 FPS(120 또는 240 fps)로 조절하는 것을 권장합니다.")
 
                         Toggle("영문(ABC) 입력기 잠금 & 키 길게 누르기 차단 (한글 채팅 시 해제)", isOn: vm.customBinding(\.lockASCIIInputSource))
 

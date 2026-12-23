@@ -2,8 +2,9 @@
  * MacCoreASIO - macOS CoreAudio Real-Time Wine Unix Library (maccoreasio.so)
  *
  * Real-time safe: The CoreAudio HAL render callback performs ONLY lock-free
- * atomic loads/stores, float copies, and a non-blocking dispatch_semaphore_signal.
- * No mutexes, no heap allocations, no Objective-C messaging on the RT audio thread.
+ * atomic loads/stores, float copies, a seqlock clock pair snapshot, and a
+ * non-blocking dispatch_semaphore_signal. No mutexes, no heap allocations,
+ * no Objective-C messaging on the RT audio thread.
  */
 
 #ifdef __APPLE__
@@ -12,6 +13,7 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
 #include <dispatch/dispatch.h>
+#include <mach/mach_time.h>
 #include <pthread/qos.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -33,18 +35,74 @@ typedef struct {
     dispatch_semaphore_t   cycle_sem;
     double                 sample_rate;
     uint32_t               period_frames;
-    uint32_t               hw_latency_frames;
+    uint32_t               tb_numer;
+    uint32_t               tb_denom;
     int                    device_listener_installed;
+
+    _Atomic uint32_t       actual_hw_frames;
+    _Atomic uint32_t       observed_cb_frames;
+    _Atomic uint32_t       hw_latency_frames;
+    _Atomic uint32_t       device_fixed_latency_frames; /* devLat + streamLat + safetyOffset */
+    _Atomic uint32_t       latency_epoch;
     _Atomic uint32_t       write_pos;
     _Atomic uint32_t       read_pos;
     _Atomic uint64_t       total_rendered_frames;
+    _Atomic uint64_t       underrun_frames;
+    _Atomic int            has_written;
     _Atomic int            running;
+
+    /* Lock-free seqlock capturing coherent (sample_pos, host_time_ns) in the exact CoreAudio RT callback */
+    _Atomic uint32_t       clock_seq;
+    uint64_t               clock_sample_pos;
+    uint64_t               clock_host_time_ns;
+
     float                  ring_l[RING_CAPACITY_FRAMES];
     float                  ring_r[RING_CAPACITY_FRAMES];
 } coreaudio_asio_ctx_t;
 
 static coreaudio_asio_ctx_t g_ctx;
 static int g_initialized = 0;
+
+static inline uint64_t host_ticks_to_ns(const coreaudio_asio_ctx_t *ctx, uint64_t ticks) {
+    if (ctx->tb_denom == 0) return ticks;
+    unsigned __int128 ns = ((unsigned __int128)ticks * (uint64_t)ctx->tb_numer) / (uint64_t)ctx->tb_denom;
+    return (uint64_t)ns;
+}
+
+static inline void read_coherent_clock(
+    const coreaudio_asio_ctx_t *ctx,
+    uint64_t *out_sample_pos,
+    uint64_t *out_host_time_ns
+) {
+    uint64_t spos = 0;
+    uint64_t hns = 0;
+    for (int attempt = 0; attempt < 16; attempt++) {
+        uint32_t s1 = atomic_load_explicit(&ctx->clock_seq, memory_order_acquire);
+        if (s1 & 1U) continue;
+        spos = ctx->clock_sample_pos;
+        hns = ctx->clock_host_time_ns;
+        atomic_thread_fence(memory_order_acquire);
+        uint32_t s2 = atomic_load_explicit(&ctx->clock_seq, memory_order_relaxed);
+        if (s1 == s2) {
+            *out_sample_pos = spos;
+            *out_host_time_ns = hns;
+            return;
+        }
+    }
+    *out_sample_pos = atomic_load_explicit(&ctx->total_rendered_frames, memory_order_relaxed);
+    *out_host_time_ns = 0;
+}
+
+static inline uint32_t compute_effective_queue_target(const coreaudio_asio_ctx_t *ctx, uint32_t requested_target) {
+    uint32_t target = requested_target;
+    uint32_t hw_negotiated = atomic_load_explicit(&ctx->actual_hw_frames, memory_order_relaxed);
+    uint32_t hw_observed = atomic_load_explicit(&ctx->observed_cb_frames, memory_order_relaxed);
+    if (hw_negotiated > target) target = hw_negotiated;
+    if (hw_observed > target) target = hw_observed;
+    /* Keep safe headroom below ring capacity so write never wraps over unread frames */
+    if (target > RING_CAPACITY_FRAMES - 256U) target = RING_CAPACITY_FRAMES - 256U;
+    return target;
+}
 
 static OSStatus maccoreasio_render_cb(
     void *inRefCon,
@@ -55,12 +113,26 @@ static OSStatus maccoreasio_render_cb(
     AudioBufferList *ioData
 ) {
     (void)ioActionFlags;
-    (void)inTimeStamp;
     (void)inBusNumber;
 
     coreaudio_asio_ctx_t *ctx = (coreaudio_asio_ctx_t *)inRefCon;
     if (!ioData || ioData->mNumberBuffers < 1) {
         return noErr;
+    }
+
+    /* Observe real CoreAudio callback slice size so ring target adapts if HW/DAC forces a larger buffer */
+    uint32_t prev_obs = atomic_load_explicit(&ctx->observed_cb_frames, memory_order_relaxed);
+    if (inNumberFrames > 0 && inNumberFrames != prev_obs) {
+        atomic_store_explicit(&ctx->observed_cb_frames, inNumberFrames, memory_order_relaxed);
+        uint32_t fixed = atomic_load_explicit(&ctx->device_fixed_latency_frames, memory_order_relaxed);
+        uint32_t eff_q = (ctx->period_frames < 64U) ? 64U : ctx->period_frames;
+        if (inNumberFrames > eff_q) eff_q = inNumberFrames;
+        uint32_t new_lat = fixed + inNumberFrames + eff_q;
+        uint32_t old_lat = atomic_load_explicit(&ctx->hw_latency_frames, memory_order_relaxed);
+        if (new_lat != old_lat) {
+            atomic_store_explicit(&ctx->hw_latency_frames, new_lat, memory_order_relaxed);
+            atomic_fetch_add_explicit(&ctx->latency_epoch, 1U, memory_order_release);
+        }
     }
 
     float *outL = (float *)ioData->mBuffers[0].mData;
@@ -91,8 +163,25 @@ static OSStatus maccoreasio_render_cb(
     }
 
     uint32_t consumed = (inNumberFrames < avail) ? inNumberFrames : avail;
+    if (inNumberFrames > avail && atomic_load_explicit(&ctx->has_written, memory_order_relaxed)) {
+        atomic_fetch_add_explicit(&ctx->underrun_frames, (uint64_t)(inNumberFrames - avail), memory_order_relaxed);
+    }
+
     atomic_store_explicit(&ctx->read_pos, r + consumed, memory_order_release);
-    atomic_fetch_add_explicit(&ctx->total_rendered_frames, inNumberFrames, memory_order_relaxed);
+    uint64_t new_total = atomic_fetch_add_explicit(&ctx->total_rendered_frames, inNumberFrames, memory_order_relaxed)
+                         + inNumberFrames;
+
+    /* Capture coherent (samplePosition, mHostTime) pair for Steinberg ASIO 2.3 bufferSwitchTimeInfo */
+    uint64_t host_ticks = (inTimeStamp && (inTimeStamp->mFlags & kAudioTimeStampHostTimeValid))
+        ? inTimeStamp->mHostTime
+        : mach_absolute_time();
+    uint64_t host_ns = host_ticks_to_ns(ctx, host_ticks);
+
+    uint32_t seq = atomic_load_explicit(&ctx->clock_seq, memory_order_relaxed);
+    atomic_store_explicit(&ctx->clock_seq, seq + 1U, memory_order_release);
+    ctx->clock_sample_pos = new_total;
+    ctx->clock_host_time_ns = host_ns;
+    atomic_store_explicit(&ctx->clock_seq, seq + 2U, memory_order_release);
 
     /* Lock-free wakeup of the Win32 THREAD_PRIORITY_TIME_CRITICAL ASIO pump thread */
     if (ctx->cycle_sem) {
@@ -101,10 +190,41 @@ static OSStatus maccoreasio_render_cb(
     return noErr;
 }
 
-static uint32_t query_device_output_latency(AudioDeviceID devID, uint32_t period_frames) {
-    uint32_t total = period_frames;
-    if (devID == kAudioObjectUnknown) return total;
+static uint32_t query_first_output_stream_latency(AudioDeviceID devID) {
+    if (devID == kAudioObjectUnknown) return 0;
+    AudioObjectPropertyAddress streamsAddr = {
+        kAudioDevicePropertyStreams,
+        kAudioDevicePropertyScopeOutput,
+        kAudioObjectPropertyElementMain
+    };
+    UInt32 dataSize = 0;
+    if (AudioObjectGetPropertyDataSize(devID, &streamsAddr, 0, NULL, &dataSize) != noErr ||
+        dataSize < sizeof(AudioStreamID)) {
+        return 0;
+    }
+    UInt32 count = dataSize / sizeof(AudioStreamID);
+    AudioStreamID streams[16];
+    if (count > 16) count = 16;
+    dataSize = count * sizeof(AudioStreamID);
+    if (AudioObjectGetPropertyData(devID, &streamsAddr, 0, NULL, &dataSize, streams) != noErr || count == 0) {
+        return 0;
+    }
+    UInt32 streamLat = 0;
+    UInt32 sz = sizeof(UInt32);
+    AudioObjectPropertyAddress latAddr = {
+        kAudioStreamPropertyLatency,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    if (AudioObjectGetPropertyData(streams[0], &latAddr, 0, NULL, &sz, &streamLat) == noErr) {
+        return (uint32_t)streamLat;
+    }
+    return 0;
+}
 
+static uint32_t query_device_fixed_output_latency(AudioDeviceID devID) {
+    if (devID == kAudioObjectUnknown) return 0;
+    uint32_t total = 0;
     UInt32 devLat = 0, safety = 0;
     UInt32 sz = sizeof(UInt32);
     AudioObjectPropertyAddress addr = {
@@ -113,13 +233,15 @@ static uint32_t query_device_output_latency(AudioDeviceID devID, uint32_t period
         kAudioObjectPropertyElementMain
     };
     if (AudioObjectGetPropertyData(devID, &addr, 0, NULL, &sz, &devLat) == noErr) {
-        total += devLat;
+        total += (uint32_t)devLat;
     }
     addr.mSelector = kAudioDevicePropertySafetyOffset;
     sz = sizeof(UInt32);
     if (AudioObjectGetPropertyData(devID, &addr, 0, NULL, &sz, &safety) == noErr) {
-        total += safety;
+        total += (uint32_t)safety;
     }
+    /* Include Apple hardware/DSP stream latency (e.g. 690 frames on MacBook Pro Built-in Speakers, ~0 on wired jack) */
+    total += query_first_output_stream_latency(devID);
     return total;
 }
 
@@ -186,7 +308,25 @@ static AudioDeviceID apply_low_latency_to_default_device(coreaudio_asio_ctx_t *c
         );
     }
 
-    ctx->hw_latency_frames = query_device_output_latency(devID, ctx->period_frames);
+    /* Read back actual negotiated CoreAudio HAL buffer size instead of assuming request succeeded */
+    UInt32 actual = frames;
+    UInt32 actSz = sizeof(actual);
+    if (AudioObjectGetPropertyData(devID, &bufAddr, 0, NULL, &actSz, &actual) != noErr || actual < 16U) {
+        actual = frames;
+    }
+
+    atomic_store_explicit(&ctx->actual_hw_frames, (uint32_t)actual, memory_order_relaxed);
+    atomic_store_explicit(&ctx->observed_cb_frames, (uint32_t)actual, memory_order_relaxed);
+
+    uint32_t fixed = query_device_fixed_output_latency(devID);
+    atomic_store_explicit(&ctx->device_fixed_latency_frames, fixed, memory_order_relaxed);
+
+    uint32_t queue_target = (ctx->period_frames < 64U) ? 64U : ctx->period_frames;
+    if ((uint32_t)actual > queue_target) queue_target = (uint32_t)actual;
+
+    uint32_t total_out_lat = fixed + (uint32_t)actual + queue_target;
+    atomic_store_explicit(&ctx->hw_latency_frames, total_out_lat, memory_order_relaxed);
+    atomic_fetch_add_explicit(&ctx->latency_epoch, 1U, memory_order_release);
     return devID;
 }
 
@@ -201,7 +341,7 @@ static OSStatus default_output_device_changed_cb(
     (void)inAddresses;
     coreaudio_asio_ctx_t *ctx = (coreaudio_asio_ctx_t *)inClientData;
     if (!ctx || !g_initialized) return noErr;
-    /* Re-apply low-latency buffer size & 48kHz when user plugs in wired earphones or USB DAC mid-game */
+    /* Re-apply low-latency buffer size, 48kHz, and updated stream/device latency when output changes mid-game */
     apply_low_latency_to_default_device(ctx);
     return noErr;
 }
@@ -211,14 +351,19 @@ static NTSTATUS unix_open(void *args) {
     if (!p) return STATUS_UNSUCCESSFUL;
 
     if (g_initialized) {
-        p->actual_frames = g_ctx.period_frames;
+        p->actual_frames = atomic_load_explicit(&g_ctx.actual_hw_frames, memory_order_relaxed);
         p->input_latency_frames = g_ctx.period_frames;
-        p->output_latency_frames = g_ctx.hw_latency_frames;
+        p->output_latency_frames = atomic_load_explicit(&g_ctx.hw_latency_frames, memory_order_relaxed);
         p->status = 0;
         return STATUS_SUCCESS;
     }
 
     memset(&g_ctx, 0, sizeof(g_ctx));
+
+    mach_timebase_info_data_t tb = { 1, 1 };
+    mach_timebase_info(&tb);
+    g_ctx.tb_numer = tb.numer ? tb.numer : 1U;
+    g_ctx.tb_denom = tb.denom ? tb.denom : 1U;
 
     uint32_t target_frames = p->preferred_frames ? p->preferred_frames : 64;
     const char *env_frames = getenv("DJMAX_AUDIO_PERIOD_FRAMES");
@@ -250,8 +395,8 @@ static NTSTATUS unix_open(void *args) {
         return STATUS_UNSUCCESSFUL;
     }
 
-    /* Request low-latency per-client CoreAudio HAL buffer frame size & sample rate */
-    AudioDeviceID devID = apply_low_latency_to_default_device(&g_ctx);
+    /* Request low-latency per-client CoreAudio HAL buffer frame size, sample rate, and stream latency */
+    (void)apply_low_latency_to_default_device(&g_ctx);
 
     AudioStreamBasicDescription asbd = {
         .mSampleRate = g_ctx.sample_rate,
@@ -305,10 +450,9 @@ static NTSTATUS unix_open(void *args) {
         return STATUS_UNSUCCESSFUL;
     }
 
-    g_ctx.hw_latency_frames = query_device_output_latency(devID, g_ctx.period_frames);
-    p->actual_frames = g_ctx.period_frames;
+    p->actual_frames = atomic_load_explicit(&g_ctx.actual_hw_frames, memory_order_relaxed);
     p->input_latency_frames = g_ctx.period_frames;
-    p->output_latency_frames = g_ctx.hw_latency_frames;
+    p->output_latency_frames = atomic_load_explicit(&g_ctx.hw_latency_frames, memory_order_relaxed);
     p->status = 0;
     g_initialized = 1;
 
@@ -373,6 +517,11 @@ static NTSTATUS unix_start(void *args) {
     atomic_store_explicit(&g_ctx.write_pos, 0, memory_order_relaxed);
     atomic_store_explicit(&g_ctx.read_pos, 0, memory_order_relaxed);
     atomic_store_explicit(&g_ctx.total_rendered_frames, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.underrun_frames, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.has_written, 0, memory_order_relaxed);
+    g_ctx.clock_sample_pos = 0;
+    g_ctx.clock_host_time_ns = 0;
+    atomic_store_explicit(&g_ctx.clock_seq, 0, memory_order_release);
     atomic_store_explicit(&g_ctx.running, 1, memory_order_release);
     return (AudioOutputUnitStart(g_ctx.audio_unit) == noErr) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
 }
@@ -392,6 +541,7 @@ static NTSTATUS unix_write_int32(void *args) {
         g_ctx.ring_r[idx] = p->right_i32 ? ((float)p->right_i32[i] * I32_TO_F32_SCALE) : 0.0f;
     }
     atomic_store_explicit(&g_ctx.write_pos, w + to_write, memory_order_release);
+    atomic_store_explicit(&g_ctx.has_written, 1, memory_order_relaxed);
     p->out_sample_pos = atomic_load_explicit(&g_ctx.total_rendered_frames, memory_order_relaxed);
     return STATUS_SUCCESS;
 }
@@ -406,11 +556,12 @@ static NTSTATUS unix_wait_cycle(void *args) {
         pump_qos_applied = 1;
     }
 
-    uint32_t timeout_ms = p->timeout_ms ? p->timeout_ms : 50;
+    uint32_t timeout_ms = p->timeout_ms ? p->timeout_ms : 25;
     while (atomic_load_explicit(&g_ctx.running, memory_order_acquire)) {
         uint32_t w = atomic_load_explicit(&g_ctx.write_pos, memory_order_relaxed);
         uint32_t r = atomic_load_explicit(&g_ctx.read_pos, memory_order_acquire);
-        if ((w - r) <= p->target_fill_frames) {
+        uint32_t effective_target = compute_effective_queue_target(&g_ctx, p->target_fill_frames);
+        if ((w - r) <= effective_target) {
             break;
         }
         dispatch_time_t dl = dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeout_ms * 1000000LL);
@@ -421,7 +572,11 @@ static NTSTATUS unix_wait_cycle(void *args) {
         }
     }
 
-    p->out_sample_pos = atomic_load_explicit(&g_ctx.total_rendered_frames, memory_order_relaxed);
+    read_coherent_clock(&g_ctx, &p->out_sample_pos, &p->out_host_time_ns);
+    p->out_underrun_frames = atomic_load_explicit(&g_ctx.underrun_frames, memory_order_relaxed);
+    p->out_output_latency_frames = atomic_load_explicit(&g_ctx.hw_latency_frames, memory_order_relaxed);
+    p->out_actual_hw_frames = atomic_load_explicit(&g_ctx.observed_cb_frames, memory_order_relaxed);
+    p->out_latency_epoch = atomic_load_explicit(&g_ctx.latency_epoch, memory_order_acquire);
     p->still_running = atomic_load_explicit(&g_ctx.running, memory_order_acquire);
     return STATUS_SUCCESS;
 }
@@ -429,7 +584,11 @@ static NTSTATUS unix_wait_cycle(void *args) {
 static NTSTATUS unix_get_position(void *args) {
     struct maccoreasio_pos_params *p = (struct maccoreasio_pos_params *)args;
     if (!p) return STATUS_UNSUCCESSFUL;
-    p->out_sample_pos = atomic_load_explicit(&g_ctx.total_rendered_frames, memory_order_relaxed);
+    read_coherent_clock(&g_ctx, &p->out_sample_pos, &p->out_host_time_ns);
+    p->out_underrun_frames = atomic_load_explicit(&g_ctx.underrun_frames, memory_order_relaxed);
+    p->out_output_latency_frames = atomic_load_explicit(&g_ctx.hw_latency_frames, memory_order_relaxed);
+    p->out_actual_hw_frames = atomic_load_explicit(&g_ctx.observed_cb_frames, memory_order_relaxed);
+    p->out_latency_epoch = atomic_load_explicit(&g_ctx.latency_epoch, memory_order_acquire);
     return STATUS_SUCCESS;
 }
 

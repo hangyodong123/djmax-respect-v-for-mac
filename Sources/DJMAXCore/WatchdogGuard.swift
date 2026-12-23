@@ -1,10 +1,23 @@
 import Foundation
 
+public struct AudioDeviceRestoreEntry: Codable, Sendable, Equatable {
+    public var deviceID: UInt32
+    public var previousSampleRateHz: Double?
+    public var previousBufferFrames: UInt32?
+
+    public init(deviceID: UInt32, previousSampleRateHz: Double? = nil, previousBufferFrames: UInt32? = nil) {
+        self.deviceID = deviceID
+        self.previousSampleRateHz = previousSampleRateHz
+        self.previousBufferFrames = previousBufferFrames
+    }
+}
+
 public struct SystemRestoreJournal: Codable, Sendable {
     public var timestamp: Date
     public var previousAudioDeviceID: UInt32?
     public var previousSampleRateHz: Double?
     public var previousBufferFrames: UInt32?
+    public var audioDevices: [AudioDeviceRestoreEntry]?
     public var previousInputSourceID: String?
     public var previousPressAndHold: Bool?
     public var hadExplicitPressAndHoldValue: Bool
@@ -14,6 +27,7 @@ public struct SystemRestoreJournal: Codable, Sendable {
         previousAudioDeviceID: UInt32? = nil,
         previousSampleRateHz: Double? = nil,
         previousBufferFrames: UInt32? = nil,
+        audioDevices: [AudioDeviceRestoreEntry]? = nil,
         previousInputSourceID: String? = nil,
         previousPressAndHold: Bool? = nil,
         hadExplicitPressAndHoldValue: Bool = false
@@ -22,6 +36,7 @@ public struct SystemRestoreJournal: Codable, Sendable {
         self.previousAudioDeviceID = previousAudioDeviceID
         self.previousSampleRateHz = previousSampleRateHz
         self.previousBufferFrames = previousBufferFrames
+        self.audioDevices = audioDevices
         self.previousInputSourceID = previousInputSourceID
         self.previousPressAndHold = previousPressAndHold
         self.hadExplicitPressAndHoldValue = hadExplicitPressAndHoldValue
@@ -30,7 +45,7 @@ public struct SystemRestoreJournal: Codable, Sendable {
 
 /// Persists pre-game macOS settings to disk before applying rhythm-game optimizations.
 /// Even if the game or launcher crashes or is force-quit, calling `recoverIfNeeded()` on next launch
-/// (or on process termination) restores the user's Korean/English IME, PressAndHold, and sample rate 100%.
+/// (or on process termination) restores the user's Korean/English IME, PressAndHold, and per-device sample rates 100%.
 public struct WatchdogGuard {
     public static func applySessionOptimizations(config: LauncherConfig, journalURL: URL = LauncherPaths.restoreJournalURL) -> [String] {
         var logs: [String] = []
@@ -42,11 +57,13 @@ public struct WatchdogGuard {
         var modifiedAnything = false
         let activeAudioDeviceID = try? AudioOptimizer.defaultOutputDeviceID()
         journal.previousAudioDeviceID = activeAudioDeviceID
+        var deviceEntry = activeAudioDeviceID.map { AudioDeviceRestoreEntry(deviceID: $0) }
 
         if config.lockSampleRate48k {
             do {
                 let prevHz = try AudioOptimizer.setNominalSampleRate(48_000.0, deviceID: activeAudioDeviceID)
                 journal.previousSampleRateHz = prevHz
+                deviceEntry?.previousSampleRateHz = prevHz
                 modifiedAnything = true
                 if abs(prevHz - 48_000.0) < 1.0 {
                     logs.append("[Audio] CoreAudio 출력 샘플레이트 이미 48,000 Hz 일치 (리샘플링 0ms)")
@@ -62,10 +79,15 @@ public struct WatchdogGuard {
             let targetFrames = config.latencyPreset.audioPeriodFrames
             let prevFrames = try AudioOptimizer.setIOBufferFrameSize(targetFrames, deviceID: activeAudioDeviceID)
             journal.previousBufferFrames = prevFrames
+            deviceEntry?.previousBufferFrames = prevFrames
             modifiedAnything = true
             logs.append("[ASIO/CoreAudio] 하드웨어 오디오 버퍼 크기 \(prevFrames) -> \(targetFrames) Samples 설정 완료")
         } catch {
             logs.append("[ASIO/CoreAudio] 오디오 버퍼 크기 설정 건너뜀: \(error.localizedDescription)")
+        }
+
+        if let entry = deviceEntry, entry.previousSampleRateHz != nil || entry.previousBufferFrames != nil {
+            journal.audioDevices = [entry]
         }
 
         if config.lockASCIIInputSource {
@@ -90,6 +112,54 @@ public struct WatchdogGuard {
         return logs
     }
 
+    /// Records the pre-modification sample rate & buffer of an audio device hot-plugged mid-session
+    /// (e.g. plugging in wired earphones or a USB DAC) and applies 48kHz lock so exit recovery restores every device touched.
+    @discardableResult
+    public static func recordAndOptimizeHotPluggedAudioDevice(
+        config: LauncherConfig,
+        journalURL: URL = LauncherPaths.restoreJournalURL
+    ) -> [String] {
+        guard let deviceID = try? AudioOptimizer.defaultOutputDeviceID() else { return [] }
+        guard FileManager.default.fileExists(atPath: journalURL.path),
+              let data = try? Data(contentsOf: journalURL),
+              var journal = try? JSONDecoder().decode(SystemRestoreJournal.self, from: data) else {
+            return []
+        }
+
+        var devices = journal.audioDevices ?? []
+        if devices.isEmpty, let initialID = journal.previousAudioDeviceID {
+            devices.append(AudioDeviceRestoreEntry(
+                deviceID: initialID,
+                previousSampleRateHz: journal.previousSampleRateHz,
+                previousBufferFrames: journal.previousBufferFrames
+            ))
+        }
+        // Already recorded this device earlier in the same session
+        if devices.contains(where: { $0.deviceID == deviceID }) {
+            return []
+        }
+
+        var logs: [String] = []
+        var entry = AudioDeviceRestoreEntry(deviceID: deviceID)
+        if config.lockSampleRate48k,
+           let prevHz = try? AudioOptimizer.setNominalSampleRate(48_000.0, deviceID: deviceID) {
+            entry.previousSampleRateHz = prevHz
+            if abs(prevHz - 48_000.0) >= 1.0 {
+                logs.append("[Audio 핫플러그] 새 출력 장치 샘플레이트 \(Int(prevHz)) Hz -> 48,000 Hz 잠금 (종료 시 개별 복원)")
+            }
+        }
+        let targetFrames = config.latencyPreset.audioPeriodFrames
+        if let prevFrames = try? AudioOptimizer.setIOBufferFrameSize(targetFrames, deviceID: deviceID) {
+            entry.previousBufferFrames = prevFrames
+        }
+        if entry.previousSampleRateHz != nil || entry.previousBufferFrames != nil {
+            devices.append(entry)
+            journal.audioDevices = devices
+            try? saveJournal(journal, to: journalURL)
+        }
+        return logs
+    }
+
     @discardableResult
     public static func recoverIfNeeded(journalURL: URL = LauncherPaths.restoreJournalURL) -> [String] {
         guard FileManager.default.fileExists(atPath: journalURL.path),
@@ -99,15 +169,27 @@ public struct WatchdogGuard {
         }
 
         var logs: [String] = []
-        if let prevHz = journal.previousSampleRateHz {
-            if (try? AudioOptimizer.setNominalSampleRate(prevHz, deviceID: journal.previousAudioDeviceID)) != nil {
-                logs.append("[Watchdog] CoreAudio 샘플레이트 원상복구 완료 (\(Int(prevHz)) Hz)")
+        if let devices = journal.audioDevices, !devices.isEmpty {
+            for entry in devices {
+                if let prevHz = entry.previousSampleRateHz,
+                   (try? AudioOptimizer.setNominalSampleRate(prevHz, deviceID: entry.deviceID)) != nil {
+                    logs.append("[Watchdog] CoreAudio 장치(\(entry.deviceID)) 샘플레이트 원상복구 완료 (\(Int(prevHz)) Hz)")
+                }
+                if let prevFrames = entry.previousBufferFrames,
+                   (try? AudioOptimizer.setIOBufferFrameSize(prevFrames, deviceID: entry.deviceID)) != nil {
+                    logs.append("[Watchdog] CoreAudio 장치(\(entry.deviceID)) 버퍼 크기 원상복구 완료 (\(prevFrames) Samples)")
+                }
             }
-        }
-
-        if let prevFrames = journal.previousBufferFrames {
-            if (try? AudioOptimizer.setIOBufferFrameSize(prevFrames, deviceID: journal.previousAudioDeviceID)) != nil {
-                logs.append("[Watchdog] CoreAudio 버퍼 크기 원상복구 완료 (\(prevFrames) Samples)")
+        } else {
+            if let prevHz = journal.previousSampleRateHz {
+                if (try? AudioOptimizer.setNominalSampleRate(prevHz, deviceID: journal.previousAudioDeviceID)) != nil {
+                    logs.append("[Watchdog] CoreAudio 샘플레이트 원상복구 완료 (\(Int(prevHz)) Hz)")
+                }
+            }
+            if let prevFrames = journal.previousBufferFrames {
+                if (try? AudioOptimizer.setIOBufferFrameSize(prevFrames, deviceID: journal.previousAudioDeviceID)) != nil {
+                    logs.append("[Watchdog] CoreAudio 버퍼 크기 원상복구 완료 (\(prevFrames) Samples)")
+                }
             }
         }
 

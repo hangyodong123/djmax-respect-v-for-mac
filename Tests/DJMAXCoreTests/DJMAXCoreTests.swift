@@ -148,22 +148,30 @@ struct DJMAXCoreTests {
         #expect(decoded.rawKeyFastpath == true)
     }
 
-    @Test("SystemRestoreJournal preserves audio device ID and decodes legacy journals cleanly")
+    @Test("SystemRestoreJournal preserves multi-device audio entries and decodes legacy journals cleanly")
     func testRestoreJournalAudioDeviceID() throws {
+        let entries = [
+            AudioDeviceRestoreEntry(deviceID: 81, previousSampleRateHz: 48_000.0, previousBufferFrames: 512),
+            AudioDeviceRestoreEntry(deviceID: 95, previousSampleRateHz: 44_100.0, previousBufferFrames: 256)
+        ]
         let journal = SystemRestoreJournal(
             previousAudioDeviceID: 81,
             previousSampleRateHz: 48_000.0,
             previousBufferFrames: 512,
+            audioDevices: entries,
             previousInputSourceID: "com.apple.inputmethod.Korean.2SetKorean"
         )
         let data = try JSONEncoder().encode(journal)
         let roundtrip = try JSONDecoder().decode(SystemRestoreJournal.self, from: data)
         #expect(roundtrip.previousAudioDeviceID == 81)
-        #expect(roundtrip.previousSampleRateHz == 48_000.0)
+        #expect(roundtrip.audioDevices?.count == 2)
+        #expect(roundtrip.audioDevices?[1].deviceID == 95)
+        #expect(roundtrip.audioDevices?[1].previousSampleRateHz == 44_100.0)
 
         let legacyJSON = #"{"timestamp":0,"previousSampleRateHz":44100,"hadExplicitPressAndHoldValue":false}"#.data(using: .utf8)!
         let decodedLegacy = try JSONDecoder().decode(SystemRestoreJournal.self, from: legacyJSON)
         #expect(decodedLegacy.previousAudioDeviceID == nil)
+        #expect(decodedLegacy.audioDevices == nil)
         #expect(decodedLegacy.previousSampleRateHz == 44100.0)
     }
 

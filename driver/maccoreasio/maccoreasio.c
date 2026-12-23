@@ -181,6 +181,7 @@ struct IMacCoreASIO {
     uint32_t       buffer_frames;
     uint32_t       input_latency;
     uint32_t       output_latency;
+    uint32_t       last_latency_epoch;
     int            initialized;
     int            buffers_created;
     volatile LONG  running;
@@ -227,11 +228,10 @@ static DWORD WINAPI asio_pump_thread_proc(LPVOID param) {
     long toggle = 0;
     while (InterlockedCompareExchange(&self->running, 0, 0) != 0) {
         struct maccoreasio_wait_params wp;
-        /* Keep 1 period queued (minimum 64 frames = 1.33ms headroom so 32-sample mode resists Rosetta 2 jitter) */
+        memset(&wp, 0, sizeof(wp));
+        /* Keep at least 1 period (min 64 frames; unix_coreaudio auto-raises to actual HW callback size if larger) */
         wp.target_fill_frames = (self->buffer_frames < 64) ? 64 : self->buffer_frames;
         wp.timeout_ms = 25;
-        wp.out_sample_pos = 0;
-        wp.still_running = 0;
 
         if (WINE_UNIX_CALL(unix_asio_wait_cycle, &wp) != 0) {
             break;
@@ -240,13 +240,23 @@ static DWORD WINAPI asio_pump_thread_proc(LPVOID param) {
             break;
         }
 
-        /* Ask host (FMOD / DJMAX) to fill double-buffer slot `toggle` */
+        if (wp.out_output_latency_frames > 0 && wp.out_latency_epoch != self->last_latency_epoch) {
+            self->output_latency = wp.out_output_latency_frames;
+            self->last_latency_epoch = wp.out_latency_epoch;
+            if (self->callbacks.asioMessage &&
+                self->callbacks.asioMessage(kAsioSelectorSupported, kAsioLatenciesChanged, NULL, NULL) == 1) {
+                self->callbacks.asioMessage(kAsioLatenciesChanged, 0, NULL, NULL);
+            }
+        }
+
+        /* Ask host (FMOD / DJMAX) to fill double-buffer slot `toggle` with coherent CoreAudio (samplePos, hostTime) */
         if (self->use_time_info && self->callbacks.bufferSwitchTimeInfo) {
             ASIOTime t;
             memset(&t, 0, sizeof(t));
             t.timeInfo.speed = 1.0;
             t.timeInfo.sampleRate = self->sample_rate;
-            split_u64(now_nanoseconds(self->qpc_freq), &t.timeInfo.systemTime.hi, &t.timeInfo.systemTime.lo);
+            uint64_t ts_ns = wp.out_host_time_ns ? wp.out_host_time_ns : now_nanoseconds(self->qpc_freq);
+            split_u64(ts_ns, &t.timeInfo.systemTime.hi, &t.timeInfo.systemTime.lo);
             split_u64(wp.out_sample_pos, &t.timeInfo.samplePosition.hi, &t.timeInfo.samplePosition.lo);
             t.timeInfo.flags = kSystemTimeValid | kSamplePositionValid | kSampleRateValid | kSpeedValid;
             self->callbacks.bufferSwitchTimeInfo(&t, toggle, ASIOTrue);
@@ -366,6 +376,14 @@ static ASIOError STDMETHODCALLTYPE asio_getChannels(IMacCoreASIO *This, long *nu
 }
 
 static ASIOError STDMETHODCALLTYPE asio_getLatencies(IMacCoreASIO *This, long *inputLatency, long *outputLatency) {
+    if (This->buffers_created) {
+        struct maccoreasio_pos_params pp;
+        memset(&pp, 0, sizeof(pp));
+        if (WINE_UNIX_CALL(unix_asio_get_position, &pp) == 0 && pp.out_output_latency_frames > 0) {
+            This->output_latency = pp.out_output_latency_frames;
+            This->last_latency_epoch = pp.out_latency_epoch;
+        }
+    }
     if (inputLatency)  *inputLatency = (long)This->input_latency;
     if (outputLatency) *outputLatency = (long)This->output_latency;
     return ASE_OK;
@@ -417,10 +435,12 @@ static ASIOError STDMETHODCALLTYPE asio_setClockSource(IMacCoreASIO *This, long 
 }
 
 static ASIOError STDMETHODCALLTYPE asio_getSamplePosition(IMacCoreASIO *This, ASIOSamples *sPos, ASIOTimeStamp *tStamp) {
-    struct maccoreasio_pos_params pp = { 0 };
+    struct maccoreasio_pos_params pp;
+    memset(&pp, 0, sizeof(pp));
     WINE_UNIX_CALL(unix_asio_get_position, &pp);
+    uint64_t ts_ns = pp.out_host_time_ns ? pp.out_host_time_ns : now_nanoseconds(This->qpc_freq);
     if (sPos)   split_u64(pp.out_sample_pos, &sPos->hi, &sPos->lo);
-    if (tStamp) split_u64(now_nanoseconds(This->qpc_freq), &tStamp->hi, &tStamp->lo);
+    if (tStamp) split_u64(ts_ns, &tStamp->hi, &tStamp->lo);
     return ASE_OK;
 }
 
