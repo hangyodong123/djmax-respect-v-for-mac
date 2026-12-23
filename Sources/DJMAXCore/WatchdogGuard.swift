@@ -22,6 +22,7 @@ public struct SystemRestoreJournal: Codable, Sendable {
     public var previousPressAndHold: Bool?
     public var hadExplicitPressAndHoldValue: Bool
     public var modifiedPressAndHold: Bool?
+    public var enabledFocusShortcut: Bool?
 
     public init(
         timestamp: Date = Date(),
@@ -32,7 +33,8 @@ public struct SystemRestoreJournal: Codable, Sendable {
         previousInputSourceID: String? = nil,
         previousPressAndHold: Bool? = nil,
         hadExplicitPressAndHoldValue: Bool = false,
-        modifiedPressAndHold: Bool? = nil
+        modifiedPressAndHold: Bool? = nil,
+        enabledFocusShortcut: Bool? = nil
     ) {
         self.timestamp = timestamp
         self.previousAudioDeviceID = previousAudioDeviceID
@@ -43,6 +45,7 @@ public struct SystemRestoreJournal: Codable, Sendable {
         self.previousPressAndHold = previousPressAndHold
         self.hadExplicitPressAndHoldValue = hadExplicitPressAndHoldValue
         self.modifiedPressAndHold = modifiedPressAndHold
+        self.enabledFocusShortcut = enabledFocusShortcut
     }
 }
 
@@ -113,6 +116,15 @@ public struct WatchdogGuard {
                 logs.append("[Input] 키보드 입력기 영문(ABC) 고정 완료 (이전: \(prevSource ?? "unknown"))")
             } catch {
                 logs.append("[Input] 영문 입력기 전환 경고: \(error.localizedDescription)")
+            }
+        }
+
+        if config.autoFocusModeWithShortcuts {
+            let result = InputOptimizer.runFocusShortcut(enable: true)
+            logs.append(result.log)
+            if result.ran {
+                journal.enabledFocusShortcut = true
+                modifiedAnything = true
             }
         }
 
@@ -226,6 +238,11 @@ public struct WatchdogGuard {
         if let prevSource = journal.previousInputSourceID {
             _ = try? InputOptimizer.selectInputSource(byID: prevSource)
             logs.append("[Watchdog] 키보드 입력 소스 원상복구 완료 (\(prevSource))")
+        }
+
+        if journal.enabledFocusShortcut == true {
+            let result = InputOptimizer.runFocusShortcut(enable: false)
+            logs.append(result.log)
         }
 
         try? FileManager.default.removeItem(at: journalURL)

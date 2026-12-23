@@ -153,6 +153,7 @@ struct DJMAXCoreTests {
         #expect(decoded.playMode == .autoOptimal)
         #expect(decoded.targetRefreshRate == 0)
         #expect(decoded.hideOtherAppsOnLaunch == false)
+        #expect(decoded.autoFocusModeWithShortcuts == false)
         #expect(decoded.rawKeyFastpath == true)
     }
 
@@ -167,7 +168,8 @@ struct DJMAXCoreTests {
             previousSampleRateHz: 48_000.0,
             previousBufferFrames: 512,
             audioDevices: entries,
-            previousInputSourceID: "com.apple.inputmethod.Korean.2SetKorean"
+            previousInputSourceID: "com.apple.inputmethod.Korean.2SetKorean",
+            enabledFocusShortcut: true
         )
         let data = try JSONEncoder().encode(journal)
         let roundtrip = try JSONDecoder().decode(SystemRestoreJournal.self, from: data)
@@ -175,6 +177,7 @@ struct DJMAXCoreTests {
         #expect(roundtrip.audioDevices?.count == 2)
         #expect(roundtrip.audioDevices?[1].deviceID == 95)
         #expect(roundtrip.audioDevices?[1].previousSampleRateHz == 44_100.0)
+        #expect(roundtrip.enabledFocusShortcut == true)
 
         let legacyJSON = #"{"timestamp":0,"previousSampleRateHz":44100,"hadExplicitPressAndHoldValue":false}"#.data(using: .utf8)!
         let decodedLegacy = try JSONDecoder().decode(SystemRestoreJournal.self, from: legacyJSON)

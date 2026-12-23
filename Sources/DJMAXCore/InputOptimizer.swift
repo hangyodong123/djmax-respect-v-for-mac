@@ -153,4 +153,73 @@ public struct InputOptimizer {
     public static func endLatencyCriticalActivity(_ token: NSObjectProtocol) {
         ProcessInfo.processInfo.endActivity(token)
     }
+
+    // MARK: - Official Apple Shortcuts Focus Mode Integration
+
+    public static let focusOnShortcutName = "DJMAX 방해금지 켜기"
+    public static let focusOffShortcutName = "DJMAX 방해금지 끄기"
+
+    /// Queries `/usr/bin/shortcuts list` to check whether the user created the two Focus shortcuts.
+    public static func focusShortcutAvailability() -> (hasOn: Bool, hasOff: Bool) {
+        let cli = URL(fileURLWithPath: "/usr/bin/shortcuts")
+        guard FileManager.default.isExecutableFile(atPath: cli.path) else {
+            return (false, false)
+        }
+        let proc = Process()
+        proc.executableURL = cli
+        proc.arguments = ["list"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else { return (false, false) }
+            let names = Set(
+                (String(data: data, encoding: .utf8) ?? "")
+                    .split(whereSeparator: \.isNewline)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+            )
+            return (names.contains(focusOnShortcutName), names.contains(focusOffShortcutName))
+        } catch {
+            return (false, false)
+        }
+    }
+
+    /// Runs the official macOS Shortcuts CLI to enable or disable Do Not Disturb during gameplay.
+    /// Gracefully skips without throwing if the user has not created the shortcut yet.
+    @discardableResult
+    public static func runFocusShortcut(enable: Bool) -> (ran: Bool, log: String) {
+        let targetName = enable ? focusOnShortcutName : focusOffShortcutName
+        let availability = focusShortcutAvailability()
+        let exists = enable ? availability.hasOn : availability.hasOff
+        guard exists else {
+            return (
+                false,
+                "[Focus] 단축어 '\(targetName)' 미등록으로 건너뜀 (단축어 앱에서 1줄 액션 생성 시 자동 동작)"
+            )
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+        proc.arguments = ["run", targetName]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            if proc.terminationStatus == 0 {
+                return (
+                    true,
+                    enable
+                        ? "[Focus] 단축어 '\(targetName)' 실행 완료 (게임 중 알림 배너 차단)"
+                        : "[Focus] 단축어 '\(targetName)' 실행 완료 (방해 금지 모드 해제)"
+                )
+            }
+            return (false, "[Focus] 단축어 '\(targetName)' 실행 실패 (코드 \(proc.terminationStatus))")
+        } catch {
+            return (false, "[Focus] 단축어 '\(targetName)' 실행 오류: \(error.localizedDescription)")
+        }
+    }
 }

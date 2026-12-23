@@ -752,9 +752,9 @@ struct ContentView: View {
             guideRow(
                 section: "macOS 집중 모드 (알림 끊김 차단)",
                 items: [
-                    "플레이 전 상단 제어 센터 > 집중 모드 > 방해 금지 모드를 직접 켜 두세요",
-                    "참고: macOS 앱 자동화는 지정 앱이 맨 앞일 때만 유지되므로, 게임 창(wine)으로 전환되면 런처 기준 자동화는 풀립니다",
-                    "방해 금지 모드를 켜 두면 알림 배너로 인한 Direct 해제·순간 끊김을 막아 줍니다"
+                    "고급 설정의 '게임 중 방해 금지 모드 (단축어 연동)'을 켜면 게임 실행·종료에 맞춰 자동 ON/OFF 됩니다",
+                    "단축어 앱에 '\(InputOptimizer.focusOnShortcutName)'(끔 때까지 켬)와 '\(InputOptimizer.focusOffShortcutName)'(끔) 2개만 만들어 두세요",
+                    "단축어를 안 쓰실 때는 플레이 전 상단 제어 센터에서 방해 금지 모드를 직접 켜 두시면 됩니다"
                 ]
             )
 
@@ -933,6 +933,24 @@ struct ContentView: View {
 
                         Toggle("게임 실행 시 다른 앱 창 숨기기 (WindowServer 부하 감소)", isOn: vm.directBinding(\.hideOtherAppsOnLaunch))
                             .help("실행 중인 다른 앱을 끄지 않고 창만 숨겨 WindowServer 화면 합성 부하를 줄입니다. Dock 클릭이나 Cmd+Tab으로 즉시 복구됩니다.")
+
+                        Toggle("게임 중 방해 금지 모드 자동화 (Apple 단축어 연동)", isOn: vm.directBinding(\.autoFocusModeWithShortcuts))
+                            .help("실제 게임 실행·종료에 맞춰 '\(InputOptimizer.focusOnShortcutName)' / '\(InputOptimizer.focusOffShortcutName)' 단축어를 호출합니다. Wine 창으로 전환돼도 집중 모드가 풀리지 않습니다.")
+
+                        if vm.config.autoFocusModeWithShortcuts {
+                            HStack(spacing: 8) {
+                                Text("단축어 앱에 '\(InputOptimizer.focusOnShortcutName)' · '\(InputOptimizer.focusOffShortcutName)' 생성 필요")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Button("단축어 앱 열기") {
+                                    NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Shortcuts.app"))
+                                }
+                                .buttonStyle(.link)
+                                .font(.caption2)
+                            }
+                            .padding(.leading, 18)
+                        }
 
                         Toggle("Metal Performance HUD 오버레이 표시 (FPS/프레임 타임 계측)", isOn: vm.directBinding(\.showMetalHUD))
                     }
