@@ -307,10 +307,13 @@ public struct LauncherConfig: Codable, Sendable, Equatable {
         ]
         if showMetalHUD {
             env["MTL_HUD_ENABLED"] = "1"
+            // Enables Apple's built-in Metal Performance HUD frame-interval logging for `djmax-cli hud-report`
+            env["MTL_HUD_LOGGING_ENABLED"] = "1"
         }
         if hardwareBGADecoding {
-            // Offloads DJMAX BGA video decoding to Apple Silicon's <1W dedicated VideoToolbox media engine
-            env["GST_PLUGIN_FEATURE_RANK"] = "vtdec_hw:MAX,vtdec:HIGH"
+            // Offloads DJMAX BGA video decoding to Apple Silicon's <1W dedicated VideoToolbox media engine.
+            // GStreamer valid rank names are NONE/MARGINAL/SECONDARY/PRIMARY/MAX (`HIGH` is ignored).
+            env["GST_PLUGIN_FEATURE_RANK"] = "vtdec_hw:MAX,vtdec:PRIMARY"
         }
         return env
     }

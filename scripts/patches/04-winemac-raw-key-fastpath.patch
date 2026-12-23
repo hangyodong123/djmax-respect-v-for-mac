@@ -90,7 +90,7 @@
          else if (type == NSEventTypeMouseMoved || type == NSEventTypeLeftMouseDragged ||
                   type == NSEventTypeRightMouseDragged || type == NSEventTypeOtherMouseDragged)
          {
-@@ -1929,17 +1982,39 @@
+@@ -1929,17 +1982,47 @@
                  [anEvent.window sendEvent:anEvent];
                  ret = TRUE;
              }
@@ -127,12 +127,20 @@
 +            if (djmax_raw_key_fastpath_enabled() && isWineWindow &&
 +                !([anEvent modifierFlags] & NSEventModifierFlagCommand))
 +            {
-+                ret = TRUE;
++                /* Match KeyDown symmetry: only consume KeyUp on the raw fastpath when an ASCII
++                   keyboard layout is active so Korean/CJK IME composition still sees KeyUp cleanly. */
++                int cachedIme = __sync_fetch_and_add(&djmax_cached_is_ime, 0);
++                if (cachedIme < 0)
++                    cachedIme = [self inputSourceIsInputMethod] ? 1 : 0;
++                if (cachedIme == 0)
++                {
++                    ret = TRUE;
++                }
 +            }
          }
  
          return ret;
-@@ -2368,6 +2443,7 @@
+@@ -2368,6 +2451,7 @@
          }
  
          CFRelease(enabledSources);
@@ -140,7 +148,7 @@
          return ret;
       }
  
-@@ -2434,6 +2510,8 @@
+@@ -2434,6 +2518,8 @@
      {
          NSNumber* displayID;
          NSDictionary* modesToRealize = [latentDisplayModes autorelease];
@@ -149,7 +157,7 @@
  
          latentDisplayModes = [[NSMutableDictionary alloc] init];
          for (displayID in modesToRealize)
-@@ -2919,6 +2997,13 @@
+@@ -2919,6 +3005,13 @@
  {
      __block bool ret;
  

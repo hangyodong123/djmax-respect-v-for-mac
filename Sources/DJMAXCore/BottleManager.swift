@@ -302,13 +302,21 @@ public struct BottleManager {
         let bottleURL = URL(fileURLWithPath: config.bottleRootPath, isDirectory: true)
         EngineManager.ensureBottleSystem32DXMT(bottleURL: bottleURL, wineBin: wineBin)
         let dxmtConfBottle = bottleURL.appendingPathComponent("dxmt.conf")
-        try? dxmtConfContent.write(to: dxmtConfBottle, atomically: true, encoding: .utf8)
+        do {
+            try dxmtConfContent.write(to: dxmtConfBottle, atomically: true, encoding: .utf8)
+        } catch {
+            fputs("[DJMAXCore 경고] Bottle dxmt.conf 쓰기 실패 (\(dxmtConfBottle.path)): \(error.localizedDescription)\n", stderr)
+        }
 
         let djmaxDir = URL(fileURLWithPath: config.steamLibraryPath)
             .appendingPathComponent("common/DJMAX RESPECT V", isDirectory: true)
         if FileManager.default.fileExists(atPath: djmaxDir.path) {
             let dst = djmaxDir.appendingPathComponent("dxmt.conf")
-            try? dxmtConfContent.write(to: dst, atomically: true, encoding: .utf8)
+            do {
+                try dxmtConfContent.write(to: dst, atomically: true, encoding: .utf8)
+            } catch {
+                fputs("[DJMAXCore 경고] 게임 폴더 dxmt.conf 쓰기 실패 (\(dst.path)): \(error.localizedDescription)\n", stderr)
+            }
         }
 
         // Synchronize Steam session environment: if an older steam.exe is already running with stale

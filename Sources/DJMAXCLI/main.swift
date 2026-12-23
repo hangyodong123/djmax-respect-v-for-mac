@@ -26,6 +26,9 @@ struct DJMAXCLI {
         case "launch":
             let steamOnly = args.contains("--steam-only")
             await runLaunch(steamOnly: steamOnly)
+        case "hud-report":
+            let minutes = args.dropFirst().first.flatMap { Int($0) } ?? 5
+            runHUDReport(lastMinutes: max(1, min(minutes, 60)))
         default:
             printUsage()
         }
@@ -70,6 +73,11 @@ struct DJMAXCLI {
         print("  • BGA 하드웨어 가속  : \(cfg.hardwareBGADecoding ? "ON (Apple VideoToolbox 저전력)" : "OFF")")
         print("  • Steam 경량 모드    : \(cfg.lightweightSteamMode ? "ON (백그라운드 발열 억제)" : "OFF")")
         print("  • 키보드 입력 소스   : 현재 \(InputOptimizer.currentInputSourceID() ?? "unknown") (게임 시 ABC 자동 잠금: \(cfg.lockASCIIInputSource ? "ON" : "OFF"))")
+        let access = InputOptimizer.detectAccessibilityKeyInterference()
+        let accessStatus = (access.stickyKeys || access.slowKeys)
+            ? "주의 (\(access.stickyKeys ? "고정 키 ON" : "")\(access.stickyKeys && access.slowKeys ? ", " : "")\(access.slowKeys ? "느린 키 ON" : ""))"
+            : "정상 (고정 키·느린 키 OFF)"
+        print("  • 손쉬운 사용 키 간섭: \(accessStatus)")
     }
 
     private static func runAudioProbe() {
@@ -186,11 +194,98 @@ struct DJMAXCLI {
         }
     }
 
+    private static func runHUDReport(lastMinutes: Int) {
+        print("====================================================")
+        print("  DJMAX-Mac Metal HUD Frame Stability Report (최근 \(lastMinutes)분)")
+        print("====================================================")
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+        proc.arguments = [
+            "show",
+            "--last", "\(lastMinutes)m",
+            "--style", "compact",
+            "--info",
+            "--predicate", "process == \"wine\" AND (eventMessage CONTAINS \"FPS\" OR eventMessage CONTAINS \"frame-interval\" OR eventMessage CONTAINS \"ms\" OR subsystem CONTAINS \"Metal\")"
+        ]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            let output = String(data: data, encoding: .utf8) ?? ""
+            let lines = output.split(whereSeparator: \.isNewline).map(String.init)
+
+            var fpsValues: [Double] = []
+            var intervalValues: [Double] = []
+            var gpuValues: [Double] = []
+            var directCount = 0
+            var compositedCount = 0
+
+            let fpsRegex = try? NSRegularExpression(pattern: #"FPS[:=\s]+([0-9]+(?:\.[0-9]+)?)"#, options: [.caseInsensitive])
+            let intRegex = try? NSRegularExpression(pattern: #"(?:frame[- ]?interval|interval)[:=\s]+([0-9]+(?:\.[0-9]+)?)\s*ms"#, options: [.caseInsensitive])
+            let gpuRegex = try? NSRegularExpression(pattern: #"GPU[:=\s]+([0-9]+(?:\.[0-9]+)?)\s*ms"#, options: [.caseInsensitive])
+
+            func firstMatch(_ regex: NSRegularExpression?, in s: String) -> Double? {
+                guard let regex else { return nil }
+                let range = NSRange(s.startIndex..., in: s)
+                guard let m = regex.firstMatch(in: s, range: range),
+                      let r = Range(m.range(at: 1), in: s) else { return nil }
+                return Double(s[r])
+            }
+
+            for line in lines {
+                if let v = firstMatch(fpsRegex, in: line), v > 1.0 && v < 1000.0 { fpsValues.append(v) }
+                if let v = firstMatch(intRegex, in: line), v > 0.1 && v < 500.0 { intervalValues.append(v) }
+                if let v = firstMatch(gpuRegex, in: line), v > 0.01 && v < 200.0 { gpuValues.append(v) }
+                if line.localizedCaseInsensitiveContains("Direct") { directCount += 1 }
+                if line.localizedCaseInsensitiveContains("Composited") { compositedCount += 1 }
+            }
+
+            if fpsValues.isEmpty && intervalValues.isEmpty {
+                print("최근 \(lastMinutes)분간 수집된 Metal HUD 로그가 없습니다.")
+                print("팁: 런처 고급 설정에서 'Metal Performance HUD 오버레이 표시'를 켠 상태로 한 판 플레이한 뒤 다시 실행하세요.")
+                return
+            }
+
+            if !fpsValues.isEmpty {
+                let sorted = fpsValues.sorted()
+                let mean = sorted.reduce(0, +) / Double(sorted.count)
+                print(String(format: "  • FPS 샘플 (%d개)    : 평균 %.2f · p01 %.2f · 최저 %.2f · 최고 %.2f",
+                             sorted.count, mean, sorted[max(0, Int(Double(sorted.count) * 0.01))], sorted.first ?? 0, sorted.last ?? 0))
+            }
+            if !intervalValues.isEmpty {
+                let sorted = intervalValues.sorted()
+                let mean = sorted.reduce(0, +) / Double(sorted.count)
+                let p50 = sorted[sorted.count / 2]
+                let p95 = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
+                let p99 = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.99))]
+                let over16 = sorted.filter { $0 >= 16.67 }.count
+                print(String(format: "  • 프레임 간격 (%d개) : 평균 %.2fms · p50 %.2fms · p95 %.2fms · p99 %.2fms · 최대 %.2fms",
+                             sorted.count, mean, p50, p95, p99, sorted.last ?? 0))
+                print("  • 16.67ms 이상 끊김  : \(over16)회")
+            }
+            if !gpuValues.isEmpty {
+                let sorted = gpuValues.sorted()
+                let mean = sorted.reduce(0, +) / Double(sorted.count)
+                let p99 = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.99))]
+                print(String(format: "  • GPU 렌더 시간      : 평균 %.2fms · p99 %.2fms", mean, p99))
+            }
+            if directCount > 0 || compositedCount > 0 {
+                print("  • 디스플레이 경로    : Direct \(directCount)회 · Composited \(compositedCount)회")
+            }
+        } catch {
+            print("Metal HUD 로그 조회 실패: \(error.localizedDescription)")
+        }
+    }
+
     private static func printUsage() {
         print("""
         사용법: djmax-cli <명령>
-          doctor          엔진·CoreAudio 레이턴시·SSD 여유 공간 통합 진단
+          doctor          엔진·CoreAudio 레이턴시·SSD 여유 공간·손쉬운 사용 키 통합 진단
           audio-probe     현재 맥북 오디오 출력 지연시간(ms) 정밀 측정
+          hud-report [분] Metal HUD 활성화 플레이 후 프레임 간격(p99/끊김) 요약 리포트
           init-bottle     디제이맥스 전용 Wine Bottle + DXMT + ASIO/창모드 레지스트리 생성
           install-steam   Bottle 내부에 정품 Windows Steam 설치 (Wi-Fi 권장)
           launch          저지연 부스터 적용 후 DJMAX RESPECT V 실행 (--steam-only 지원)

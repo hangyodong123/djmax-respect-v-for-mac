@@ -34,6 +34,34 @@ public struct InputOptimizer {
         return cfStr as String
     }
 
+    /// Returns true if the active macOS keyboard layout is an ASCII-capable non-IME layout (e.g. ABC / US).
+    public static func isCurrentInputSourceASCII() -> Bool {
+        guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let catPtr = TISGetInputSourceProperty(current, kTISPropertyInputSourceCategory),
+              let asciiPtr = TISGetInputSourceProperty(current, kTISPropertyInputSourceIsASCIICapable) else {
+            return false
+        }
+        let category = Unmanaged<CFString>.fromOpaque(catPtr).takeUnretainedValue() as String
+        let isASCII = CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(asciiPtr).takeUnretainedValue())
+        // Keyboard layouts have category kTISCategoryKeyboardInputSource and type kTISTypeKeyboardLayout (not input mode)
+        if let typePtr = TISGetInputSourceProperty(current, kTISPropertyInputSourceType) {
+            let sourceType = Unmanaged<CFString>.fromOpaque(typePtr).takeUnretainedValue() as String
+            if sourceType != (kTISTypeKeyboardLayout as String) {
+                return false
+            }
+        }
+        return category == (kTISCategoryKeyboardInputSource as String) && isASCII
+    }
+
+    /// Inspects macOS Accessibility keyboard settings (Sticky Keys / Slow Keys) that can interfere with
+    /// rapid Side Track (Left/Right Shift) taps and simultaneous chords in rhythm gameplay.
+    public static func detectAccessibilityKeyInterference() -> (stickyKeys: Bool, slowKeys: Bool) {
+        let domain = "com.apple.universalaccess" as CFString
+        let sticky = (CFPreferencesCopyAppValue("stickyKey" as CFString, domain) as? NSNumber)?.boolValue ?? false
+        let slow = (CFPreferencesCopyAppValue("slowKey" as CFString, domain) as? NSNumber)?.boolValue ?? false
+        return (sticky, slow)
+    }
+
     /// Switches macOS active keyboard input source to ASCII/ABC and returns the previous source ID for automatic restoration.
     @discardableResult
     public static func lockToASCIIInputSource() throws -> String? {

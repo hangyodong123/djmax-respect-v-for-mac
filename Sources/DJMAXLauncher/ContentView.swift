@@ -18,6 +18,7 @@ final class LauncherViewModel: ObservableObject {
     private var activeActivityToken: NSObjectProtocol?
     private var powerStateObserver: NSObjectProtocol?
     private var audioDeviceObserver: AudioOutputDeviceObserver?
+    private var appActivationObserver: NSObjectProtocol?
 
     init() {
         let detected = HardwareDetector.detectCurrentMac()
@@ -240,6 +241,10 @@ final class LauncherViewModel: ObservableObject {
         if !steamOnly {
             let optLogs = WatchdogGuard.applySessionOptimizations(config: snapshot)
             optLogs.forEach { appendLog($0) }
+            let access = InputOptimizer.detectAccessibilityKeyInterference()
+            if access.stickyKeys || access.slowKeys {
+                appendLog("[키보드 주의] macOS 손쉬운 사용 \(access.stickyKeys ? "고정 키(Shift 5회)" : "")\(access.stickyKeys && access.slowKeys ? " · " : "")\(access.slowKeys ? "느린 키" : "")가 켜져 있습니다. 사이드 트랙/동시입력 간섭 시 시스템 설정에서 해제해 주세요.")
+            }
             refreshTelemetry()
             // Custom patched engine acquires NSActivityLatencyCritical directly inside DJMAX RESPECT V.exe,
             // so only hold a launcher-side activity token when running stock Baseline or fastpath-off.
@@ -293,6 +298,7 @@ final class LauncherViewModel: ObservableObject {
                         initialPIDs: BottleManager.matchingProcessIDs(matching: "steamwebhelper.exe")
                     )
                     await waitForMainWindow(of: directGamePID, maxWaitSeconds: 15)
+                    startGameFocusIMELock(gamePID: directGamePID)
                     activateWineProcess(pid: directGamePID)
                     var hidForDirectLaunch = false
                     if config.hideOtherAppsOnLaunch {
@@ -308,6 +314,7 @@ final class LauncherViewModel: ObservableObject {
                             }
                         }
                     }
+                    stopGameFocusIMELock()
                     let restoreLogs = WatchdogGuard.recoverIfNeeded()
                     restoreLogs.forEach { appendLog($0) }
                     BottleManager.restoreSteamWebHelperPriority()
@@ -346,6 +353,7 @@ final class LauncherViewModel: ObservableObject {
                 // Wait briefly until DJMAX actually creates its main game window before activating & hiding other apps,
                 // so the game window reliably rises to the front and stays unobstructed for macOS Direct scanout.
                 await waitForMainWindow(of: pid, maxWaitSeconds: 15)
+                startGameFocusIMELock(gamePID: pid)
                 activateWineProcess(pid: pid)
                 if config.hideOtherAppsOnLaunch {
                     hideBackgroundAppsForGameplay()
@@ -361,6 +369,7 @@ final class LauncherViewModel: ObservableObject {
                         }
                     }
                 }
+                stopGameFocusIMELock()
             } else {
                 while launcherProc.isRunning {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -420,6 +429,38 @@ final class LauncherViewModel: ObservableObject {
             return true
         }
         return false
+    }
+
+    /// Re-locks the macOS input source back to ABC whenever DJMAX regains focus after Cmd+Tab
+    /// (e.g. after typing Korean in KakaoTalk or Chrome), with zero background polling.
+    private func startGameFocusIMELock(gamePID: Int32) {
+        stopGameFocusIMELock()
+        guard config.lockASCIIInputSource else { return }
+        appActivationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.processIdentifier == gamePID else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                guard let self, self.config.lockASCIIInputSource else { return }
+                if !InputOptimizer.isCurrentInputSourceASCII() {
+                    if (try? InputOptimizer.lockToASCIIInputSource()) != nil {
+                        self.appendLog("[Input] 게임 창 복귀 감지 -> 영문(ABC) 입력기 자동 재고정")
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopGameFocusIMELock() {
+        if let observer = appActivationObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+            appActivationObserver = nil
+        }
     }
 
     private func activateWineProcess(pid: Int32) {
@@ -840,7 +881,7 @@ struct ContentView: View {
                             .font(.subheadline.bold())
 
                         Picker("수동 주사율 제한 (DXMT)", selection: vm.customBinding(\.targetRefreshRate)) {
-                            Text("제한 없음 (권장 · Direct 직결)").tag(0)
+                            Text("제한 없음 (권장 · Direct 허용)").tag(0)
                             Text("60 Hz (저발열 · 약수)").tag(60)
                             Text("120 Hz (Composited 주의)").tag(120)
                             Text("144 Hz (외장 144Hz 모니터용)").tag(144)
