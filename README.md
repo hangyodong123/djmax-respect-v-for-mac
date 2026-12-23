@@ -148,3 +148,4 @@ CLI="/Applications/DJMAX Launcher.app/Contents/Resources/djmax-cli"
 - 런처 UI, 호스트 최적화 엔진, CLI (`Sources/`, `Tests/`): **MIT License** ([LICENSE](LICENSE))
 - Wine 패치 및 `MacCoreASIO` 드라이버 (`scripts/patches/`, `driver/maccoreasio/`): **LGPL-2.1-or-later** ([LICENSE-LGPL-2.1](LICENSE-LGPL-2.1))
 - 《DJMAX RESPECT V》 게임 본체 및 리소스에 대한 모든 저작권은 NEOWIZ 및 Rocky Studio에 있습니다.
+- 이 프로젝트는 비공식 오픈소스 프로젝트이며 NEOWIZ, Rocky Studio, CodeWeavers, Valve, Steinberg와 아무런 제휴나 공식 관계가 없습니다. 본문에 언급된 모든 제품명과 상표는 각 권리자의 자산입니다.
