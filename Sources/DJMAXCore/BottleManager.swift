@@ -394,15 +394,27 @@ public struct BottleManager {
         proc.qualityOfService = .userInteractive
         if config.showMetalHUD {
             // Capture unredacted `metal-HUD:` stderr lines for `djmax-cli hud-report` (macOS unified log redacts values as <private>).
-            let hudLogURL = LauncherPaths.lastHUDLogURL
-            try? FileManager.default.createDirectory(at: hudLogURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            FileManager.default.createFile(atPath: hudLogURL.path, contents: nil)
-            if let fh = try? FileHandle(forWritingTo: hudLogURL) {
+            // When reusing an already-running Steam process, preserve the existing file inode (append) so Steam & spawned DJMAX
+            // never keep writing into an unlinked old inode while `last-hud-session.log` appears 0 bytes.
+            let reuseExistingSteam = isProcessRunning(matching: "steam.exe")
+            if let fh = openHUDLogFileHandle(at: LauncherPaths.lastHUDLogURL, reuseExistingSession: reuseExistingSteam) {
                 proc.standardError = fh
             }
         }
         try proc.run()
         return proc
+    }
+
+    /// Opens `last-hud-session.log` cleanly: creates/truncates in place for a fresh Steam session,
+    /// or opens for appending without replacing the inode when reusing a running Steam session.
+    public static func openHUDLogFileHandle(at url: URL, reuseExistingSession: Bool) -> FileHandle? {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let flags: Int32 = reuseExistingSession
+            ? (O_WRONLY | O_CREAT | O_APPEND)
+            : (O_WRONLY | O_CREAT | O_TRUNC | O_APPEND)
+        let fd = open(url.path, flags, 0o644)
+        guard fd >= 0 else { return nil }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
 
     // MARK: - Internal Helpers

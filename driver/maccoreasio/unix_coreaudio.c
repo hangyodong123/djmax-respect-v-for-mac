@@ -59,6 +59,7 @@ typedef struct {
     _Atomic uint32_t       clock_seq;
     _Atomic uint64_t       clock_sample_pos;
     _Atomic uint64_t       clock_host_time_ns;
+    _Atomic uint64_t       clock_underrun_frames;
 
     float                  ring_l[RING_CAPACITY_FRAMES];
     float                  ring_r[RING_CAPACITY_FRAMES];
@@ -89,25 +90,32 @@ static inline uint64_t host_ticks_to_ns(const coreaudio_asio_ctx_t *ctx, uint64_
 static inline void read_coherent_clock(
     const coreaudio_asio_ctx_t *ctx,
     uint64_t *out_sample_pos,
-    uint64_t *out_host_time_ns
+    uint64_t *out_host_time_ns,
+    uint64_t *out_underrun_frames
 ) {
     uint64_t spos = 0;
     uint64_t hns = 0;
+    uint64_t und = 0;
     for (int attempt = 0; attempt < 16; attempt++) {
         uint32_t s1 = atomic_load_explicit(&ctx->clock_seq, memory_order_acquire);
         if (s1 & 1U) continue;
         spos = atomic_load_explicit(&ctx->clock_sample_pos, memory_order_relaxed);
         hns = atomic_load_explicit(&ctx->clock_host_time_ns, memory_order_relaxed);
+        und = atomic_load_explicit(&ctx->clock_underrun_frames, memory_order_relaxed);
         atomic_thread_fence(memory_order_acquire);
         uint32_t s2 = atomic_load_explicit(&ctx->clock_seq, memory_order_relaxed);
         if (s1 == s2) {
             *out_sample_pos = spos;
             *out_host_time_ns = hns;
+            if (out_underrun_frames) *out_underrun_frames = und;
             return;
         }
     }
     *out_sample_pos = atomic_load_explicit(&ctx->total_rendered_frames, memory_order_relaxed);
     *out_host_time_ns = 0;
+    if (out_underrun_frames) {
+        *out_underrun_frames = atomic_load_explicit(&ctx->underrun_frames, memory_order_relaxed);
+    }
 }
 
 static inline uint32_t compute_effective_queue_target(const coreaudio_asio_ctx_t *ctx, uint32_t requested_target) {
@@ -181,15 +189,17 @@ static OSStatus maccoreasio_render_cb(
     }
 
     uint32_t consumed = (inNumberFrames < avail) ? inNumberFrames : avail;
+    uint64_t cur_underruns = atomic_load_explicit(&ctx->underrun_frames, memory_order_relaxed);
     if (inNumberFrames > avail && atomic_load_explicit(&ctx->has_written, memory_order_relaxed)) {
-        atomic_fetch_add_explicit(&ctx->underrun_frames, (uint64_t)(inNumberFrames - avail), memory_order_relaxed);
+        uint64_t deficit = (uint64_t)(inNumberFrames - avail);
+        cur_underruns = atomic_fetch_add_explicit(&ctx->underrun_frames, deficit, memory_order_relaxed) + deficit;
     }
 
     atomic_store_explicit(&ctx->read_pos, r + consumed, memory_order_release);
     uint64_t slice_start_pos = atomic_fetch_add_explicit(&ctx->total_rendered_frames, inNumberFrames, memory_order_relaxed);
 
-    /* Capture coherent (slice_start_pos, continuous_host_time_ns) pair matching CoreAudio's AudioTimeStamp
-       (which marks the beginning of this rendered slice) and Wine's mach_continuous_time QPC clock domain. */
+    /* Capture coherent (slice_start_pos, continuous_host_time_ns, underrun_frames) tuple matching
+       CoreAudio's AudioTimeStamp and Wine's mach_continuous_time QPC clock domain. */
     uint64_t host_ticks = (inTimeStamp && (inTimeStamp->mFlags & kAudioTimeStampHostTimeValid))
         ? inTimeStamp->mHostTime
         : mach_absolute_time();
@@ -200,6 +210,7 @@ static OSStatus maccoreasio_render_cb(
     atomic_store_explicit(&ctx->clock_seq, seq + 1U, memory_order_release);
     atomic_store_explicit(&ctx->clock_sample_pos, slice_start_pos, memory_order_relaxed);
     atomic_store_explicit(&ctx->clock_host_time_ns, host_ns, memory_order_relaxed);
+    atomic_store_explicit(&ctx->clock_underrun_frames, cur_underruns, memory_order_relaxed);
     atomic_store_explicit(&ctx->clock_seq, seq + 2U, memory_order_release);
 
     /* Lock-free wakeup of the Win32 THREAD_PRIORITY_TIME_CRITICAL ASIO pump thread */
@@ -497,6 +508,16 @@ static NTSTATUS unix_stop(void *args) {
     if (!g_initialized) return STATUS_SUCCESS;
     atomic_store_explicit(&g_ctx.running, 0, memory_order_release);
     AudioOutputUnitStop(g_ctx.audio_unit);
+    /* Reset ring & counters after HAL stops so the next start() can cleanly pre-fill before AudioOutputUnitStart */
+    atomic_store_explicit(&g_ctx.write_pos, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.read_pos, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.total_rendered_frames, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.underrun_frames, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.has_written, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.clock_sample_pos, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.clock_host_time_ns, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.clock_underrun_frames, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.clock_seq, 0, memory_order_release);
     if (g_ctx.cycle_sem) {
         dispatch_semaphore_signal(g_ctx.cycle_sem);
     }
@@ -535,13 +556,14 @@ static NTSTATUS unix_close(void *args) {
 static NTSTATUS unix_start(void *args) {
     (void)args;
     if (!g_initialized) return STATUS_UNSUCCESSFUL;
-    atomic_store_explicit(&g_ctx.write_pos, 0, memory_order_relaxed);
+    /* Preserve any blocks already pre-filled into the ring by asio_pump_thread_proc before HAL starts
+       (per Steinberg ASIO 2.3 spec: prevents startup silence frames from offsetting initial sync). */
     atomic_store_explicit(&g_ctx.read_pos, 0, memory_order_relaxed);
     atomic_store_explicit(&g_ctx.total_rendered_frames, 0, memory_order_relaxed);
     atomic_store_explicit(&g_ctx.underrun_frames, 0, memory_order_relaxed);
-    atomic_store_explicit(&g_ctx.has_written, 0, memory_order_relaxed);
     atomic_store_explicit(&g_ctx.clock_sample_pos, 0, memory_order_relaxed);
     atomic_store_explicit(&g_ctx.clock_host_time_ns, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_ctx.clock_underrun_frames, 0, memory_order_relaxed);
     atomic_store_explicit(&g_ctx.clock_seq, 0, memory_order_release);
     refresh_sleep_offset(&g_ctx);
     atomic_store_explicit(&g_ctx.running, 1, memory_order_release);
@@ -596,8 +618,7 @@ static NTSTATUS unix_wait_cycle(void *args) {
 
     /* Keep absolute->continuous sleep offset fresh on non-RT pump thread so sleep/wake never desyncs mHostTime */
     refresh_sleep_offset(&g_ctx);
-    read_coherent_clock(&g_ctx, &p->out_sample_pos, &p->out_host_time_ns);
-    p->out_underrun_frames = atomic_load_explicit(&g_ctx.underrun_frames, memory_order_relaxed);
+    read_coherent_clock(&g_ctx, &p->out_sample_pos, &p->out_host_time_ns, &p->out_underrun_frames);
     p->out_output_latency_frames = atomic_load_explicit(&g_ctx.hw_latency_frames, memory_order_relaxed);
     p->out_actual_hw_frames = atomic_load_explicit(&g_ctx.observed_cb_frames, memory_order_relaxed);
     p->out_latency_epoch = atomic_load_explicit(&g_ctx.latency_epoch, memory_order_acquire);
@@ -610,8 +631,7 @@ static NTSTATUS unix_get_position(void *args) {
     if (!p) return STATUS_UNSUCCESSFUL;
     /* Keep absolute->continuous sleep offset fresh on non-RT pump thread so sleep/wake never desyncs mHostTime */
     refresh_sleep_offset(&g_ctx);
-    read_coherent_clock(&g_ctx, &p->out_sample_pos, &p->out_host_time_ns);
-    p->out_underrun_frames = atomic_load_explicit(&g_ctx.underrun_frames, memory_order_relaxed);
+    read_coherent_clock(&g_ctx, &p->out_sample_pos, &p->out_host_time_ns, &p->out_underrun_frames);
     p->out_output_latency_frames = atomic_load_explicit(&g_ctx.hw_latency_frames, memory_order_relaxed);
     p->out_actual_hw_frames = atomic_load_explicit(&g_ctx.observed_cb_frames, memory_order_relaxed);
     p->out_latency_epoch = atomic_load_explicit(&g_ctx.latency_epoch, memory_order_acquire);

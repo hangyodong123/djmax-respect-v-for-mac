@@ -179,11 +179,12 @@ struct IMacCoreASIO {
     ASIOSampleRate sample_rate;
     uint32_t       preferred_frames;
     uint32_t       buffer_frames;
+    uint32_t       actual_hw_frames;
     uint32_t       input_latency;
     uint32_t       output_latency;
     uint32_t       last_latency_epoch;
     uint64_t       asio_sample_pos;
-    uint64_t       last_underrun_frames;
+    uint64_t       underrun_offset_frames;
     uint64_t       last_emitted_ns;
     uint64_t       published_sample_pos;
     uint64_t       published_time_ns;
@@ -227,12 +228,107 @@ static void split_u64(uint64_t v, unsigned long *hi, unsigned long *lo) {
     *lo = (unsigned long)(v & 0xFFFFFFFFULL);
 }
 
+static void pump_one_asio_block(
+    IMacCoreASIO *self,
+    long toggle,
+    uint64_t hw_sample_pos,
+    uint64_t hw_host_time_ns,
+    uint64_t hw_underrun_frames
+) {
+    /* Keep `asio_sample_pos` strictly aligned to multiples of `buffer_frames` per Steinberg ASIO 2.3 spec.
+       Track `underrun_offset_frames` separately so even partial / mismatched-size underruns recover
+       exact 0.000ms hardware clock alignment without breaking ASIO block alignment! */
+    self->underrun_offset_frames = hw_underrun_frames;
+    uint64_t block_pos = self->asio_sample_pos;
+    uint64_t ts_ns = 0;
+
+    if (hw_host_time_ns > 0 && self->sample_rate > 0.0) {
+        int64_t logical_hw_pos = (int64_t)hw_sample_pos - (int64_t)self->underrun_offset_frames;
+        int64_t delta_frames = (int64_t)block_pos - logical_hw_pos;
+        if (delta_frames > 4096) delta_frames = 4096;
+        if (delta_frames < -4096) delta_frames = -4096;
+        int64_t delta_ns = (int64_t)(((double)delta_frames * 1000000000.0) / self->sample_rate);
+        if (delta_ns >= 0) {
+            ts_ns = hw_host_time_ns + (uint64_t)delta_ns;
+        } else {
+            uint64_t back = (uint64_t)(-delta_ns);
+            ts_ns = (hw_host_time_ns > back) ? (hw_host_time_ns - back) : 0;
+        }
+    } else {
+        ts_ns = now_nanoseconds(self->qpc_freq);
+    }
+
+    if (self->last_emitted_ns > 0 && ts_ns <= self->last_emitted_ns) {
+        uint64_t block_ns = (self->sample_rate > 0.0)
+            ? (uint64_t)(((double)self->buffer_frames * 1000000000.0) / self->sample_rate)
+            : 1000000ULL;
+        ts_ns = self->last_emitted_ns + (block_ns ? block_ns : 1ULL);
+    }
+    self->last_emitted_ns = ts_ns;
+
+    /* Publish coherent (block_pos, ts_ns) before invoking host so ASIOGetSamplePosition()
+       called inside bufferSwitchTimeInfo() returns the exact same sample position & timestamp. */
+    EnterCriticalSection(&self->clock_cs);
+    self->published_sample_pos = block_pos;
+    self->published_time_ns = ts_ns;
+    self->published_valid = 1;
+    LeaveCriticalSection(&self->clock_cs);
+
+    if (self->use_time_info && self->callbacks.bufferSwitchTimeInfo) {
+        ASIOTime t;
+        memset(&t, 0, sizeof(t));
+        t.timeInfo.speed = 1.0;
+        t.timeInfo.sampleRate = self->sample_rate;
+        split_u64(ts_ns, &t.timeInfo.systemTime.hi, &t.timeInfo.systemTime.lo);
+        split_u64(block_pos, &t.timeInfo.samplePosition.hi, &t.timeInfo.samplePosition.lo);
+        t.timeInfo.flags = kSystemTimeValid | kSamplePositionValid | kSampleRateValid | kSpeedValid;
+        self->callbacks.bufferSwitchTimeInfo(&t, toggle, ASIOTrue);
+    } else if (self->callbacks.bufferSwitch) {
+        self->callbacks.bufferSwitch(toggle, ASIOTrue);
+    }
+
+    struct maccoreasio_write_params wr;
+    wr.left_i32 = self->channel_active[0] ? self->out_bufs[0][toggle] : NULL;
+    wr.right_i32 = self->channel_active[1] ? self->out_bufs[1][toggle] : NULL;
+    wr.frame_count = self->buffer_frames;
+    wr.reserved = 0;
+    wr.out_sample_pos = 0;
+    WINE_UNIX_CALL(unix_asio_write_int32, &wr);
+
+    self->asio_sample_pos = block_pos + self->buffer_frames;
+}
+
 /* Dedicated Win32 real-time thread so FMOD's bufferSwitch runs with a valid Wine TEB */
 static DWORD WINAPI asio_pump_thread_proc(LPVOID param) {
     IMacCoreASIO *self = (IMacCoreASIO *)param;
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
 
     long toggle = 0;
+
+    /* Pre-fill initial ring buffer BEFORE calling AudioOutputUnitStart (Steinberg ASIO 2.3 startup).
+       Guarantees the very first CoreAudio HAL render callback reads real FMOD audio with 0 startup silence. */
+    uint32_t prefill_target = (self->buffer_frames < 64) ? 64 : self->buffer_frames;
+    if (self->actual_hw_frames > prefill_target) {
+        prefill_target = self->actual_hw_frames;
+    }
+    if (prefill_target > 2048) prefill_target = 2048;
+
+    uint32_t prefilled = 0;
+    while (prefilled < prefill_target && InterlockedCompareExchange(&self->running, 0, 0) != 0) {
+        pump_one_asio_block(self, toggle, 0, 0, 0);
+        prefilled += self->buffer_frames;
+        toggle ^= 1;
+    }
+
+    if (InterlockedCompareExchange(&self->running, 0, 0) == 0) {
+        return 0;
+    }
+    if (WINE_UNIX_CALL(unix_asio_start, NULL) != 0) {
+        lstrcpynA(self->error_msg, "CoreAudio AudioOutputUnitStart failed", sizeof(self->error_msg));
+        InterlockedExchange(&self->running, 0);
+        return 0;
+    }
+
     while (InterlockedCompareExchange(&self->running, 0, 0) != 0) {
         struct maccoreasio_wait_params wp;
         memset(&wp, 0, sizeof(wp));
@@ -256,73 +352,7 @@ static DWORD WINAPI asio_pump_thread_proc(LPVOID param) {
             }
         }
 
-        /* Resync sample position immediately if CoreAudio had to emit silence frames due to an underrun,
-           preventing a permanent time-offset shift for the remainder of the song. */
-        if (wp.out_underrun_frames > self->last_underrun_frames) {
-            uint64_t new_underruns = wp.out_underrun_frames - self->last_underrun_frames;
-            self->last_underrun_frames = wp.out_underrun_frames;
-            self->asio_sample_pos += new_underruns;
-        }
-
-        /* Per Steinberg ASIO 2.3 spec: report the starting sample position of the CURRENT block
-           (beginning at 0 on the very first callback) and advance AFTER the callback completes.
-           `wp.out_host_time_ns` is already unified onto Wine's mach_continuous_time QPC clock domain. */
-        uint64_t block_pos = self->asio_sample_pos;
-        uint64_t ts_ns = 0;
-        if (wp.out_host_time_ns > 0 && self->sample_rate > 0.0) {
-            int64_t delta_frames = (int64_t)block_pos - (int64_t)wp.out_sample_pos;
-            if (delta_frames > 4096) delta_frames = 4096;
-            if (delta_frames < -4096) delta_frames = -4096;
-            int64_t delta_ns = (int64_t)(((double)delta_frames * 1000000000.0) / self->sample_rate);
-            if (delta_ns >= 0) {
-                ts_ns = wp.out_host_time_ns + (uint64_t)delta_ns;
-            } else {
-                uint64_t back = (uint64_t)(-delta_ns);
-                ts_ns = (wp.out_host_time_ns > back) ? (wp.out_host_time_ns - back) : 0;
-            }
-        } else {
-            ts_ns = now_nanoseconds(self->qpc_freq);
-        }
-        if (self->last_emitted_ns > 0 && ts_ns <= self->last_emitted_ns) {
-            uint64_t block_ns = (self->sample_rate > 0.0)
-                ? (uint64_t)(((double)self->buffer_frames * 1000000000.0) / self->sample_rate)
-                : 1000000ULL;
-            ts_ns = self->last_emitted_ns + (block_ns ? block_ns : 1ULL);
-        }
-        self->last_emitted_ns = ts_ns;
-
-        /* Publish coherent (block_pos, ts_ns) before invoking host so ASIOGetSamplePosition()
-           called inside bufferSwitchTimeInfo() returns the exact same sample position & timestamp. */
-        EnterCriticalSection(&self->clock_cs);
-        self->published_sample_pos = block_pos;
-        self->published_time_ns = ts_ns;
-        self->published_valid = 1;
-        LeaveCriticalSection(&self->clock_cs);
-
-        /* Ask host (FMOD / DJMAX) to fill double-buffer slot `toggle` with strictly monotonic (samplePos, hostTime) */
-        if (self->use_time_info && self->callbacks.bufferSwitchTimeInfo) {
-            ASIOTime t;
-            memset(&t, 0, sizeof(t));
-            t.timeInfo.speed = 1.0;
-            t.timeInfo.sampleRate = self->sample_rate;
-            split_u64(ts_ns, &t.timeInfo.systemTime.hi, &t.timeInfo.systemTime.lo);
-            split_u64(block_pos, &t.timeInfo.samplePosition.hi, &t.timeInfo.samplePosition.lo);
-            t.timeInfo.flags = kSystemTimeValid | kSamplePositionValid | kSampleRateValid | kSpeedValid;
-            self->callbacks.bufferSwitchTimeInfo(&t, toggle, ASIOTrue);
-        } else if (self->callbacks.bufferSwitch) {
-            self->callbacks.bufferSwitch(toggle, ASIOTrue);
-        }
-
-        /* Push the rendered Int32LSB stereo period directly into CoreAudio's lock-free ring */
-        struct maccoreasio_write_params wr;
-        wr.left_i32 = self->channel_active[0] ? self->out_bufs[0][toggle] : NULL;
-        wr.right_i32 = self->channel_active[1] ? self->out_bufs[1][toggle] : NULL;
-        wr.frame_count = self->buffer_frames;
-        wr.reserved = 0;
-        wr.out_sample_pos = 0;
-        WINE_UNIX_CALL(unix_asio_write_int32, &wr);
-
-        self->asio_sample_pos = block_pos + self->buffer_frames;
+        pump_one_asio_block(self, toggle, wp.out_sample_pos, wp.out_host_time_ns, wp.out_underrun_frames);
         toggle ^= 1;
     }
     return 0;
@@ -393,7 +423,7 @@ static ASIOError STDMETHODCALLTYPE asio_start(IMacCoreASIO *This) {
     if (InterlockedCompareExchange(&This->running, 1, 0) != 0) return ASE_OK;
 
     This->asio_sample_pos = 0;
-    This->last_underrun_frames = 0;
+    This->underrun_offset_frames = 0;
     This->last_emitted_ns = 0;
     EnterCriticalSection(&This->clock_cs);
     This->published_sample_pos = 0;
@@ -401,16 +431,11 @@ static ASIOError STDMETHODCALLTYPE asio_start(IMacCoreASIO *This) {
     This->published_valid = 0;
     LeaveCriticalSection(&This->clock_cs);
 
-    if (WINE_UNIX_CALL(unix_asio_start, NULL) != 0) {
-        InterlockedExchange(&This->running, 0);
-        lstrcpynA(This->error_msg, "CoreAudio AudioOutputUnitStart failed", sizeof(This->error_msg));
-        return ASE_HWMalfunction;
-    }
-
+    /* Launch pump thread first so it pre-fills initial FMOD audio blocks into the ring BEFORE
+       calling AudioOutputUnitStart (avoids startup silence frames & deadlock with FMOD ASIOStart mutex). */
     This->pump_thread = CreateThread(NULL, 0, asio_pump_thread_proc, This, 0, NULL);
     if (!This->pump_thread) {
         InterlockedExchange(&This->running, 0);
-        WINE_UNIX_CALL(unix_asio_stop, NULL);
         return ASE_NoMemory;
     }
     return ASE_OK;
@@ -556,6 +581,7 @@ static ASIOError STDMETHODCALLTYPE asio_createBuffers(
     }
 
     This->buffer_frames = (uint32_t)bufferSize;
+    This->actual_hw_frames = op.actual_frames;
     This->input_latency = op.input_latency_frames;
     This->output_latency = op.output_latency_frames;
     This->callbacks = *callbacks;

@@ -40,7 +40,6 @@ public struct HardwareDetector {
         let isProOrHigher = upperChip.contains("PRO")
             || upperChip.contains("MAX")
             || upperChip.contains("ULTRA")
-            || memGB >= 24
 
         let screen = NSScreen.main ?? NSScreen.screens.first
         let maxFPS = max(screen?.maximumFramesPerSecond ?? 60, 60)
@@ -68,7 +67,6 @@ public struct HardwareDetector {
         let isProOrHigher = upperChip.contains("PRO")
             || upperChip.contains("MAX")
             || upperChip.contains("ULTRA")
-            || memGB >= 24
 
         return HardwareProfile(
             chipName: chip,

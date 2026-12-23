@@ -271,5 +271,30 @@ struct DJMAXCoreTests {
         #expect(sliced?.logLineCount == 1)
         #expect(sliced?.collectedSamples == 4)
         #expect(sliced?.missingFrameHoles == 0)
+
+        // Verify HUD log handle preserves the exact file inode when reusing a running Steam session (prevents 0-byte log loss)
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("djmax-hud-inode-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let hudURL = tmpDir.appendingPathComponent("last-hud-session.log")
+        if let fh1 = BottleManager.openHUDLogFileHandle(at: hudURL, reuseExistingSession: false) {
+            fh1.write(Data("line1\n".utf8))
+            let attrs1 = try? FileManager.default.attributesOfItem(atPath: hudURL.path)
+            let inode1 = attrs1?[.systemFileNumber] as? UInt64
+            // Reusing Steam opens same inode with O_APPEND without unlinking fh1's target file
+            if let fh2 = BottleManager.openHUDLogFileHandle(at: hudURL, reuseExistingSession: true) {
+                fh2.write(Data("line2\n".utf8))
+                try? fh2.close()
+            }
+            fh1.write(Data("line3\n".utf8))
+            try? fh1.close()
+            let attrs2 = try? FileManager.default.attributesOfItem(atPath: hudURL.path)
+            let inode2 = attrs2?[.systemFileNumber] as? UInt64
+            #expect(inode1 != nil && inode1 == inode2)
+            let combined = (try? String(contentsOf: hudURL, encoding: .utf8)) ?? ""
+            #expect(combined.contains("line1") && combined.contains("line2") && combined.contains("line3"))
+        } else {
+            Issue.record("Failed to open initial HUD log handle")
+        }
     }
 }
