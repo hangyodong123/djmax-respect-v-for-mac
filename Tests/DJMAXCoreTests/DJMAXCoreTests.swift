@@ -166,4 +166,22 @@ struct DJMAXCoreTests {
         #expect(decodedLegacy.previousAudioDeviceID == nil)
         #expect(decodedLegacy.previousSampleRateHz == 44100.0)
     }
+
+    @Test("Native libproc matchingProcessIDs & DispatchSource waitForProcessExit work without spawning pgrep")
+    func testNativeProcessMonitoring() async throws {
+        let marker = "djmax-native-watch-\(UUID().uuidString)"
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sh")
+        child.arguments = ["-c", "sleep 0.35; printf '' '\(marker)'"]
+        try child.run()
+        let pid = child.processIdentifier
+
+        let found = BottleManager.matchingProcessIDs(matching: marker)
+        #expect(found.contains(pid))
+        #expect(BottleManager.isProcessRunning(matching: marker))
+
+        await BottleManager.waitForProcessExit(pid: pid, periodicIntervalSeconds: 5.0)
+        child.waitUntilExit()
+        #expect(!BottleManager.isProcessRunning(matching: marker))
+    }
 }

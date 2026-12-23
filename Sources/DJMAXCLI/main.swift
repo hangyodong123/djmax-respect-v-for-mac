@@ -25,7 +25,7 @@ struct DJMAXCLI {
             await runInstallSteam()
         case "launch":
             let steamOnly = args.contains("--steam-only")
-            runLaunch(steamOnly: steamOnly)
+            await runLaunch(steamOnly: steamOnly)
         default:
             printUsage()
         }
@@ -115,11 +115,13 @@ struct DJMAXCLI {
         }
     }
 
-    private static func runLaunch(steamOnly: Bool) {
+    private static func runLaunch(steamOnly: Bool) async {
         let cfg = LauncherPaths.loadConfig()
         var activity: NSObjectProtocol?
         if !steamOnly {
-            activity = InputOptimizer.beginLatencyCriticalActivity()
+            if cfg.engineTrack == .stockBaseline || !cfg.rawKeyFastpath {
+                activity = InputOptimizer.beginLatencyCriticalActivity()
+            }
             let optLogs = WatchdogGuard.applySessionOptimizations(config: cfg)
             optLogs.forEach { print($0) }
         }
@@ -129,26 +131,27 @@ struct DJMAXCLI {
             print("[Launch] 실행됨 (PID \(proc.processIdentifier))...")
             if steamOnly {
                 while proc.isRunning || BottleManager.isProcessRunning(matching: "steam.exe") {
-                    Thread.sleep(forTimeInterval: 1.5)
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
                 }
             } else {
-                var sawGame = false
+                var gamePID: Int32?
                 for _ in 0..<120 {
-                    if BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
-                        sawGame = true
+                    if let pid = BottleManager.matchingProcessIDs(matching: "DJMAX RESPECT V.exe").first {
+                        gamePID = pid
                         break
                     }
                     if !proc.isRunning && !BottleManager.isProcessRunning(matching: "steam.exe") {
                         break
                     }
-                    Thread.sleep(forTimeInterval: 1.0)
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
-                if sawGame {
+                if let pid = gamePID {
                     BottleManager.boostWineGameProcessPriority().forEach { print($0) }
-                    var isolatedHelpers = Set(BottleManager.matchingProcessIDs(matching: "steamwebhelper.exe"))
-                    while BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
-                        _ = BottleManager.isolateNewSteamWebHelpers(alreadyIsolated: &isolatedHelpers)
-                        Thread.sleep(forTimeInterval: 1.5)
+                    let isolator = BottleManager.SteamHelperIsolator(
+                        initialPIDs: BottleManager.matchingProcessIDs(matching: "steamwebhelper.exe")
+                    )
+                    await BottleManager.waitForProcessExit(pid: pid, periodicIntervalSeconds: 20.0) {
+                        _ = isolator.isolateNewlySpawned()
                     }
                 } else {
                     proc.waitUntilExit()

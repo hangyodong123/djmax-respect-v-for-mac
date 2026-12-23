@@ -236,7 +236,11 @@ final class LauncherViewModel: ObservableObject {
             let optLogs = WatchdogGuard.applySessionOptimizations(config: snapshot)
             optLogs.forEach { appendLog($0) }
             refreshTelemetry()
-            activeActivityToken = InputOptimizer.beginLatencyCriticalActivity()
+            // Custom patched engine acquires NSActivityLatencyCritical directly inside DJMAX RESPECT V.exe,
+            // so only hold a launcher-side activity token when running stock Baseline or fastpath-off.
+            if snapshot.engineTrack == .stockBaseline || !snapshot.rawKeyFastpath {
+                activeActivityToken = InputOptimizer.beginLatencyCriticalActivity()
+            }
         }
         do {
             let proc = try BottleManager.launchDJMAX(config: snapshot, launchSteamOnly: steamOnly)
@@ -261,6 +265,7 @@ final class LauncherViewModel: ObservableObject {
     private func monitorRunningSession(launcherProc: Process, steamOnly: Bool) async {
         // When Steam is already running, `steam.exe -applaunch 960170` hands off via IPC and exits in ~1s.
         // Wait for the actual target process (DJMAX RESPECT V.exe or steam.exe) to finish before restoring IME/QoS!
+        var didHideLauncher = false
         if steamOnly {
             var activatedSteam = false
             while launcherProc.isRunning || BottleManager.isProcessRunning(matching: "steam.exe") {
@@ -271,11 +276,11 @@ final class LauncherViewModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 1_500_000_000)
             }
         } else {
-            var sawGame = false
+            var gamePID: Int32?
             // Allow up to 120s in case Steam performs a client update before launching DJMAX
             for _ in 0..<120 {
-                if BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
-                    sawGame = true
+                if let pid = BottleManager.matchingProcessIDs(matching: "DJMAX RESPECT V.exe").first {
+                    gamePID = pid
                     break
                 }
                 if !launcherProc.isRunning && !BottleManager.isProcessRunning(matching: "steam.exe") {
@@ -283,23 +288,26 @@ final class LauncherViewModel: ObservableObject {
                 }
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
             }
-            if sawGame {
+            if let pid = gamePID {
                 let prioLogs = BottleManager.boostWineGameProcessPriority()
                 prioLogs.forEach { appendLog($0) }
-                var isolatedHelpers = Set(BottleManager.matchingProcessIDs(matching: "steamwebhelper.exe"))
-                if let gamePID = BottleManager.matchingProcessIDs(matching: "DJMAX RESPECT V.exe").first {
-                    activateWineProcess(pid: gamePID)
-                }
+                let isolator = BottleManager.SteamHelperIsolator(
+                    initialPIDs: BottleManager.matchingProcessIDs(matching: "steamwebhelper.exe")
+                )
+                activateWineProcess(pid: pid)
                 if config.hideOtherAppsOnLaunch {
                     hideBackgroundAppsForGameplay()
+                    NSApp.hide(nil)
+                    didHideLauncher = true
                 }
-                while BottleManager.isProcessRunning(matching: "DJMAX RESPECT V.exe") {
-                    // Isolate any late-spawning steamwebhelper.exe processes so they never stay on P-cores
-                    let newlyIsolated = BottleManager.isolateNewSteamWebHelpers(alreadyIsolated: &isolatedHelpers)
+                // Kernel DispatchSource wait (0% CPU polling); only checks late-spawning Steam helpers every 20s via libproc
+                await BottleManager.waitForProcessExit(pid: pid, periodicIntervalSeconds: 20.0) { [weak self] in
+                    let newlyIsolated = isolator.isolateNewlySpawned()
                     if !newlyIsolated.isEmpty {
-                        appendLog("[E-코어 격리] 추가 실행된 steamwebhelper.exe \(newlyIsolated.count)개 백그라운드 격리 완료")
+                        Task { @MainActor [weak self] in
+                            self?.appendLog("[E-코어 격리] 추가 실행된 steamwebhelper.exe \(newlyIsolated.count)개 백그라운드 격리 완료")
+                        }
                     }
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
                 }
             } else {
                 while launcherProc.isRunning {
@@ -315,6 +323,9 @@ final class LauncherViewModel: ObservableObject {
         if let token = activeActivityToken {
             InputOptimizer.endLatencyCriticalActivity(token)
             activeActivityToken = nil
+        }
+        if didHideLauncher {
+            NSApp.unhide(nil)
         }
         isGameRunning = false
         refreshTelemetry()

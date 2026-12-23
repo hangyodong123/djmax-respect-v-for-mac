@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 public struct StorageVolumeInfo: Codable, Sendable, Equatable, Identifiable {
     public var id: String { path }
@@ -421,36 +422,136 @@ public struct BottleManager {
     }
 
     public static func isProcessRunning(matching pattern: String) -> Bool {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        proc.arguments = ["-f", pattern]
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            return proc.terminationStatus == 0
-        } catch {
-            return false
+        !matchingProcessIDs(matching: pattern).isEmpty
+    }
+
+    /// Queries matching user-space PIDs natively via Darwin `libproc` + `KERN_PROCARGS2`
+    /// without spawning `/usr/bin/pgrep` subprocesses (zero `fork`/`exec` overhead during gameplay).
+    public static func matchingProcessIDs(matching pattern: String) -> [Int32] {
+        guard !pattern.isEmpty else { return [] }
+        let selfPID = getpid()
+        let estimatedCount = proc_listallpids(nil, 0)
+        guard estimatedCount > 0 else { return [] }
+
+        let capacity = Int(estimatedCount) + 64
+        var pids = [pid_t](repeating: 0, count: capacity)
+        let bytesWritten = proc_listallpids(&pids, Int32(capacity * MemoryLayout<pid_t>.stride))
+        guard bytesWritten > 0 else { return [] }
+        let actualCount = Int(bytesWritten) / MemoryLayout<pid_t>.stride
+
+        var matches: [Int32] = []
+        for i in 0..<actualCount {
+            let pid = pids[i]
+            guard pid > 0, pid != selfPID else { continue }
+            if let cmdLine = commandLine(for: pid), cmdLine.contains(pattern) {
+                matches.append(pid)
+            }
+        }
+        return matches
+    }
+
+    /// Suspends asynchronously until `pid` exits using a kernel `DispatchSourceProcess` (0% CPU polling),
+    /// optionally running a lightweight periodic callback (e.g. every 20s for late-spawning Steam helpers).
+    public static func waitForProcessExit(
+        pid: Int32,
+        periodicIntervalSeconds: Double = 20.0,
+        onPeriodicTick: (@Sendable () -> Void)? = nil
+    ) async {
+        // Fast check if process already exited
+        if kill(pid, 0) != 0 && errno == ESRCH {
+            return
+        }
+
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let queue = DispatchQueue(label: "com.djmaxmac.process-watch.\(pid)", qos: .utility)
+            let stateLock = NSLock()
+            var finished = false
+            var procSource: DispatchSourceProcess?
+            var timerSource: DispatchSourceTimer?
+
+            let finishOnce: () -> Void = {
+                stateLock.lock()
+                if finished {
+                    stateLock.unlock()
+                    return
+                }
+                finished = true
+                let p = procSource
+                let t = timerSource
+                procSource = nil
+                timerSource = nil
+                stateLock.unlock()
+
+                t?.cancel()
+                p?.cancel()
+                continuation.resume()
+            }
+
+            let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+            source.setEventHandler {
+                finishOnce()
+            }
+            procSource = source
+            source.resume()
+
+            // Guard against the process exiting right before `source.resume()`
+            if kill(pid, 0) != 0 && errno == ESRCH {
+                finishOnce()
+                return
+            }
+
+            if let onPeriodicTick, periodicIntervalSeconds > 0 {
+                let timer = DispatchSource.makeTimerSource(queue: queue)
+                let interval = DispatchTimeInterval.milliseconds(Int(periodicIntervalSeconds * 1000.0))
+                timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .seconds(2))
+                timer.setEventHandler {
+                    if kill(pid, 0) != 0 && errno == ESRCH {
+                        finishOnce()
+                        return
+                    }
+                    onPeriodicTick()
+                }
+                timerSource = timer
+                timer.resume()
+            }
         }
     }
 
-    public static func matchingProcessIDs(matching pattern: String) -> [Int32] {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        proc.arguments = ["-f", pattern]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0 else { return [] }
-            let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-            return out.split(whereSeparator: \.isNewline).compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
-        } catch {
-            return []
+    /// Reads the command line (`exec_path + argv[]`) of a user-owned process via `sysctl(KERN_PROCARGS2)`.
+    private static func commandLine(for pid: pid_t) -> String? {
+        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size: Int = 0
+        guard sysctl(&mib, UInt32(mib.count), nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else {
+            return nil
         }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, UInt32(mib.count), &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else {
+            return nil
+        }
+
+        // Layout: [int32 argc][exec_path\0...padding\0][argv[0]\0][argv[1]\0]...
+        let argc = buffer.withUnsafeBytes { $0.load(as: Int32.self) }
+        guard argc > 0 else { return nil }
+
+        var idx = MemoryLayout<Int32>.size
+        // Skip exec_path
+        while idx < size && buffer[idx] != 0 { idx += 1 }
+        // Skip trailing NUL padding between exec_path and argv[0]
+        while idx < size && buffer[idx] == 0 { idx += 1 }
+
+        var parts: [String] = []
+        parts.reserveCapacity(Int(min(argc, 16)))
+        var parsedArgs: Int32 = 0
+        while idx < size && parsedArgs < argc {
+            let start = idx
+            while idx < size && buffer[idx] != 0 { idx += 1 }
+            if idx > start {
+                parts.append(String(decoding: buffer[start..<idx], as: UTF8.self))
+            }
+            idx += 1
+            parsedArgs += 1
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
     }
 
     /// Elevates the actual Wine game process (`DJMAX RESPECT V.exe`) and `wineserver` to macOS Tier-0
@@ -480,6 +581,24 @@ public struct BottleManager {
             logs.append("[E-코어 격리] steamwebhelper.exe \(isolatedCount)개 프로세스 백그라운드 격리 완료 (steam.exe 통신 유지)")
         }
         return logs
+    }
+
+    /// Thread-safe helper tracker that remembers already-isolated `steamwebhelper.exe` PIDs
+    /// across periodic kernel-timer callbacks without Swift 6 mutable-capture races.
+    public final class SteamHelperIsolator: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isolatedPIDs: Set<Int32>
+
+        public init(initialPIDs: [Int32] = []) {
+            self.isolatedPIDs = Set(initialPIDs)
+        }
+
+        @discardableResult
+        public func isolateNewlySpawned() -> [Int32] {
+            lock.lock()
+            defer { lock.unlock() }
+            return BottleManager.isolateNewSteamWebHelpers(alreadyIsolated: &isolatedPIDs)
+        }
     }
 
     /// Isolates any newly spawned `steamwebhelper.exe` processes not yet present in `knownPIDs`
