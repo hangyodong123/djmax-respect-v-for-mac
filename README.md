@@ -27,7 +27,6 @@ CrossOver, Sikarugir, Parallels 같은 범용 도구로도 디제이맥스를 �
 ![인게임 플레이 결과 - Tok! Tok! Tok! 4B SC 99.98% MAX COMBO](docs/img/ingame-result-9998.jpg)
 
 - **검증 곡**: Tok! Tok! Tok! (Lena), 4B SC
-- **기록**: **99.98% MAX COMBO** (999,800점 / MAX 100% 1003, MAX 90% 2, 80% 이하 0, BREAK 0)
 - **환경**: MacBook Pro (Apple M4 Pro, 48GB), 맥북 내장 키보드, 내장 스피커, 창모드 1800 × 1013, 120 fps, MacCoreASIO 64 Samples
 
 ---
@@ -135,6 +134,12 @@ CLI="/Applications/DJMAX Launcher.app/Contents/Resources/djmax-cli"
 2. 엔진, 보틀, 설정 폴더: `~/Library/Application Support/DJMAXMac` (외장 SSD에 게임 폴더를 연결했다면 해당 폴더도 별도 정리)
 
 </details>
+
+---
+
+## 버그 제보 및 기여
+
+사용 중 문제가 생기거나 개선 아이디어가 있다면 언제든 [Issues](https://github.com/hangyodong123/djmax-respect-v-for-mac/issues)나 [Pull Requests](https://github.com/hangyodong123/djmax-respect-v-for-mac/pulls)로 남겨 주세요. 확인 후 반영하고 수정하겠습니다.
 
 ---
 
