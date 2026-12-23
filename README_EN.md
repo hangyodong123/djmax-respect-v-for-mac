@@ -20,7 +20,6 @@ General tools like CrossOver, Sikarugir, or Parallels can boot DJMAX, but rhythm
 | **Audio Latency (ASIO)** | Default audio layers add delay and drift out of sync over longer tracks | Built-in **MacCoreASIO** native CoreAudio ASIO driver selectable directly in `F10 > SOUND`. Lowers key-sound delay (64 samples) and locks audio clock sync until the end of the song without muting Discord or YouTube |
 | **Refresh Rate & Note Scroll** | Notifications, HDR switching, window compositing, and BGA load cause subtle micro-stutters | Disables frame-cap back-pressure and HDR compositing, auto-hides background apps, and toggles Do Not Disturb. Runs steadily at **120fps / 240fps** in Windowed mode with Apple hardware-accelerated BGA playback |
 | **Key Input & Judgment** | IME switching, key-hold popups, macOS App Nap, and Steam background load cause inconsistent judgment | Direct fastpath for normal keys and independent Left/Right Shift (side tracks), auto-locked English (`ABC`) input on focus, App Nap disabled, and Steam web helpers isolated to E-cores |
-| **Cost & Setup** | Paid subscription or complex manual bottle tuning | **100% free open-source**, automatic Apple Silicon hardware detection, 1-click engine download, external SSD support, and automatic macOS settings restore on exit |
 
 ---
 
