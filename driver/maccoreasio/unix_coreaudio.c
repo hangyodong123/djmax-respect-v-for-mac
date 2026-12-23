@@ -567,7 +567,13 @@ static NTSTATUS unix_start(void *args) {
     atomic_store_explicit(&g_ctx.clock_seq, 0, memory_order_release);
     refresh_sleep_offset(&g_ctx);
     atomic_store_explicit(&g_ctx.running, 1, memory_order_release);
-    return (AudioOutputUnitStart(g_ctx.audio_unit) == noErr) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+    if (AudioOutputUnitStart(g_ctx.audio_unit) != noErr) {
+        atomic_store_explicit(&g_ctx.running, 0, memory_order_release);
+        atomic_store_explicit(&g_ctx.write_pos, 0, memory_order_relaxed);
+        atomic_store_explicit(&g_ctx.has_written, 0, memory_order_relaxed);
+        return STATUS_UNSUCCESSFUL;
+    }
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS unix_write_int32(void *args) {

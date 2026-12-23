@@ -190,6 +190,7 @@ struct IMacCoreASIO {
     uint64_t       published_time_ns;
     int            published_valid;
     CRITICAL_SECTION clock_cs;
+    CRITICAL_SECTION state_cs;
     int            initialized;
     int            buffers_created;
     volatile LONG  running;
@@ -287,6 +288,10 @@ static void pump_one_asio_block(
         self->callbacks.bufferSwitch(toggle, ASIOTrue);
     }
 
+    if (InterlockedCompareExchange(&self->running, 0, 0) == 0) {
+        return;
+    }
+
     struct maccoreasio_write_params wr;
     wr.left_i32 = self->channel_active[0] ? self->out_bufs[0][toggle] : NULL;
     wr.right_i32 = self->channel_active[1] ? self->out_bufs[1][toggle] : NULL;
@@ -380,9 +385,11 @@ static ASIOError STDMETHODCALLTYPE asio_disposeBuffers(IMacCoreASIO *This);
 static ULONG STDMETHODCALLTYPE asio_Release(IMacCoreASIO *This) {
     ULONG r = (ULONG)InterlockedDecrement(&This->ref_count);
     if (r == 0) {
-        asio_disposeBuffers(This);
-        DeleteCriticalSection(&This->clock_cs);
-        HeapFree(GetProcessHeap(), 0, This);
+        if (asio_disposeBuffers(This) == ASE_OK && This->pump_thread == NULL) {
+            DeleteCriticalSection(&This->clock_cs);
+            DeleteCriticalSection(&This->state_cs);
+            HeapFree(GetProcessHeap(), 0, This);
+        }
         InterlockedDecrement(&g_dll_refs);
     }
     return r;
@@ -420,7 +427,28 @@ static void STDMETHODCALLTYPE asio_getErrorMessage(IMacCoreASIO *This, char *str
 
 static ASIOError STDMETHODCALLTYPE asio_start(IMacCoreASIO *This) {
     if (!This->buffers_created) return ASE_NotPresent;
-    if (InterlockedCompareExchange(&This->running, 1, 0) != 0) return ASE_OK;
+
+    EnterCriticalSection(&This->state_cs);
+    if (This->pump_thread) {
+        if (WaitForSingleObject(This->pump_thread, 0) == WAIT_OBJECT_0) {
+            CloseHandle(This->pump_thread);
+            This->pump_thread = NULL;
+            WINE_UNIX_CALL(unix_asio_stop, NULL);
+        } else {
+            /* Either already running or a prior stop timed out with thread still active */
+            ASIOError err = (InterlockedCompareExchange(&This->running, 0, 0) != 0) ? ASE_OK : ASE_HWMalfunction;
+            LeaveCriticalSection(&This->state_cs);
+            return err;
+        }
+    }
+
+    if (InterlockedCompareExchange(&This->running, 1, 0) != 0) {
+        LeaveCriticalSection(&This->state_cs);
+        return ASE_OK;
+    }
+
+    /* Guarantee clean ring state before the new pump thread pre-fills initial FMOD audio */
+    WINE_UNIX_CALL(unix_asio_stop, NULL);
 
     This->asio_sample_pos = 0;
     This->underrun_offset_frames = 0;
@@ -436,21 +464,34 @@ static ASIOError STDMETHODCALLTYPE asio_start(IMacCoreASIO *This) {
     This->pump_thread = CreateThread(NULL, 0, asio_pump_thread_proc, This, 0, NULL);
     if (!This->pump_thread) {
         InterlockedExchange(&This->running, 0);
+        LeaveCriticalSection(&This->state_cs);
         return ASE_NoMemory;
     }
+    LeaveCriticalSection(&This->state_cs);
     return ASE_OK;
 }
 
 static ASIOError STDMETHODCALLTYPE asio_stop(IMacCoreASIO *This) {
-    if (InterlockedExchange(&This->running, 0) != 0) {
-        WINE_UNIX_CALL(unix_asio_stop, NULL);
-        if (This->pump_thread) {
-            WaitForSingleObject(This->pump_thread, 1000);
+    EnterCriticalSection(&This->state_cs);
+    InterlockedExchange(&This->running, 0);
+    /* 1. Wake up any blocked unix_wait_cycle() and request HAL stop */
+    WINE_UNIX_CALL(unix_asio_stop, NULL);
+    ASIOError res = ASE_OK;
+    if (This->pump_thread) {
+        /* 2. Wait for pump_thread (and any in-flight FMOD callback) to finish before resetting ring or freeing buffers */
+        DWORD wr = WaitForSingleObject(This->pump_thread, 2000);
+        if (wr == WAIT_OBJECT_0) {
             CloseHandle(This->pump_thread);
             This->pump_thread = NULL;
+            /* 3. Final post-exit HAL stop + ring zeroing ensures 0 stale frames survive for the next start() */
+            WINE_UNIX_CALL(unix_asio_stop, NULL);
+        } else {
+            lstrcpynA(This->error_msg, "ASIO pump thread did not exit within timeout", sizeof(This->error_msg));
+            res = ASE_HWMalfunction;
         }
     }
-    return ASE_OK;
+    LeaveCriticalSection(&This->state_cs);
+    return res;
 }
 
 static ASIOError STDMETHODCALLTYPE asio_getChannels(IMacCoreASIO *This, long *numInputChannels, long *numOutputChannels) {
@@ -620,7 +661,10 @@ static ASIOError STDMETHODCALLTYPE asio_createBuffers(
 }
 
 static ASIOError STDMETHODCALLTYPE asio_disposeBuffers(IMacCoreASIO *This) {
-    asio_stop(This);
+    if (asio_stop(This) != ASE_OK || This->pump_thread != NULL) {
+        /* Never free double-buffers while the pump thread is still alive */
+        return ASE_HWMalfunction;
+    }
     if (This->buffers_created) {
         WINE_UNIX_CALL(unix_asio_close, NULL);
         for (int ch = 0; ch < MACCOREASIO_MAX_CHANNELS; ch++) {
@@ -717,6 +761,7 @@ static HRESULT STDMETHODCALLTYPE cf_CreateInstance(IClassFactory *This, IUnknown
     obj->buffer_frames = obj->preferred_frames;
     QueryPerformanceFrequency(&obj->qpc_freq);
     InitializeCriticalSection(&obj->clock_cs);
+    InitializeCriticalSection(&obj->state_cs);
     InterlockedIncrement(&g_dll_refs);
 
     HRESULT hr = obj->lpVtbl->QueryInterface(obj, riid, ppv);
