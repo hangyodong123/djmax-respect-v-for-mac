@@ -28,6 +28,8 @@ CrossOver, Sikarugir, Parallels 같은 범용 도구로도 디제이맥스를 �
 
 Apple Silicon 맥북에서 직접 연속 플레이하며 검증한 결과입니다.
 
+![실제 맥북 인게임 플레이 데모](docs/img/gameplay-demo.gif)
+
 | Cross Destiny (feat. Moreen) (4B SC 5) | Tok! Tok! Tok! (Lena) (4B SC 4) |
 |---|---|
 | ![Cross Destiny 4B SC 100.00% PERFECT PLAY](docs/img/result-cross-destiny-pp.jpg) | ![Tok! Tok! Tok! 4B SC 99.98% MAX COMBO](docs/img/ingame-result-9998.jpg) |

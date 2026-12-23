@@ -28,6 +28,8 @@ General tools like CrossOver, Sikarugir, or Parallels can boot DJMAX, but rhythm
 
 Tested during continuous real-world play on Apple Silicon:
 
+![Real macOS In-Game Gameplay Demo](docs/img/gameplay-demo.gif)
+
 | Cross Destiny (feat. Moreen) (4B SC 5) | Tok! Tok! Tok! (Lena) (4B SC 4) |
 |---|---|
 | ![Cross Destiny 4B SC 100.00% PERFECT PLAY](docs/img/result-cross-destiny-pp.jpg) | ![Tok! Tok! Tok! 4B SC 99.98% MAX COMBO](docs/img/ingame-result-9998.jpg) |
