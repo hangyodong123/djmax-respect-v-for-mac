@@ -54,7 +54,7 @@ Tested during continuous real-world play on Apple Silicon:
 
 ### Option 1. Download Ready-to-Run App (Recommended, No Terminal Build)
 
-1. Download **`DJMAX-Launcher-v0.1.0.dmg`** from [GitHub Releases](https://github.com/hangyodong123/djmax-respect-v-for-mac/releases/latest).
+1. Download **`DJMAX-Launcher-v0.1.0.dmg`** from [GitHub Releases](https://github.com/hangyodong123/djmax-respect-v-on-macos/releases/latest).
 2. Open the DMG and drag **`DJMAX Launcher.app`** into your **`Applications`** folder.
 3. Open **`DJMAX Launcher.app`** and click:
    - **Step 1: One-Click Engine Install** (automatically downloads and verifies the custom Wine + DXMT + MacCoreASIO engine)
@@ -77,8 +77,8 @@ Tested during continuous real-world play on Apple Silicon:
 
 ```bash
 # 1. Clone and package the macOS launcher app
-git clone https://github.com/hangyodong123/djmax-respect-v-for-mac.git
-cd djmax-respect-v-for-mac
+git clone https://github.com/hangyodong123/djmax-respect-v-on-macos.git
+cd djmax-respect-v-on-macos
 chmod +x scripts/package-app.sh scripts/install-engine.sh scripts/build-custom-engine.sh
 ./scripts/package-app.sh
 cp -R "dist/DJMAX Launcher.app" "/Applications/DJMAX Launcher.app"
@@ -191,7 +191,7 @@ Remove these two paths to completely uninstall the launcher, engine, bottle, and
 
 ## Bug Reports & Contributions
 
-If you run into issues (especially on M1/M2/M3 Macs or specific audio interfaces) or have improvement ideas, feel free to open an [Issue](https://github.com/hangyodong123/djmax-respect-v-for-mac/issues) or [Pull Request](https://github.com/hangyodong123/djmax-respect-v-for-mac/pulls).
+If you run into issues (especially on M1/M2/M3 Macs or specific audio interfaces) or have improvement ideas, feel free to open an [Issue](https://github.com/hangyodong123/djmax-respect-v-on-macos/issues) or [Pull Request](https://github.com/hangyodong123/djmax-respect-v-on-macos/pulls).
 
 ---
 

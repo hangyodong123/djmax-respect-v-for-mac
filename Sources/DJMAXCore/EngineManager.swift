@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 
 public struct PrebuiltEngineRelease: Sendable, Equatable {
-    public static let defaultRepo = "hangyodong123/djmax-respect-v-for-mac"
+    public static let defaultRepo = "hangyodong123/djmax-respect-v-on-macos"
     public static let defaultTag = "v0.1.0"
 
     public let tag: String

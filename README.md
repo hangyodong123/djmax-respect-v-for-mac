@@ -54,7 +54,7 @@ Apple Silicon 맥북에서 직접 연속 플레이하며 검증한 결과입니�
 
 ### 방법 1. 원클릭 앱 설치 (추천, 터미널 빌드 불필요)
 
-1. [GitHub Releases](https://github.com/hangyodong123/djmax-respect-v-for-mac/releases/latest)에서 **DJMAX-Launcher-v0.1.0.dmg** 파일을 내려받습니다.
+1. [GitHub Releases](https://github.com/hangyodong123/djmax-respect-v-on-macos/releases/latest)에서 **DJMAX-Launcher-v0.1.0.dmg** 파일을 내려받습니다.
 2. DMG를 열어 **DJMAX Launcher.app**을 **Applications(응용 프로그램)** 폴더로 드래그합니다.
 3. 앱을 실행한 뒤 화면의 버튼만 순서대로 누르면 끝납니다.
    - **1단계: 원클릭 엔진 설치** (검증된 커스텀 Wine + DXMT + MacCoreASIO 엔진 자동 다운로드)
@@ -77,8 +77,8 @@ Apple Silicon 맥북에서 직접 연속 플레이하며 검증한 결과입니�
 
 ```bash
 # 1. 저장소 내려받기 및 런처 앱 설치
-git clone https://github.com/hangyodong123/djmax-respect-v-for-mac.git
-cd djmax-respect-v-for-mac
+git clone https://github.com/hangyodong123/djmax-respect-v-on-macos.git
+cd djmax-respect-v-on-macos
 chmod +x scripts/package-app.sh scripts/install-engine.sh scripts/build-custom-engine.sh
 ./scripts/package-app.sh
 cp -R "dist/DJMAX Launcher.app" "/Applications/DJMAX Launcher.app"
@@ -191,7 +191,7 @@ CLI="/Applications/DJMAX Launcher.app/Contents/Resources/djmax-cli"
 
 ## 버그 제보 및 기여
 
-사용 중 문제가 생기거나 개선 아이디어가 있다면 언제든 [Issues](https://github.com/hangyodong123/djmax-respect-v-for-mac/issues)나 [Pull Requests](https://github.com/hangyodong123/djmax-respect-v-for-mac/pulls)로 남겨 주세요. 확인 후 반영하고 수정하겠습니다.
+사용 중 문제가 생기거나 개선 아이디어가 있다면 언제든 [Issues](https://github.com/hangyodong123/djmax-respect-v-on-macos/issues)나 [Pull Requests](https://github.com/hangyodong123/djmax-respect-v-on-macos/pulls)로 남겨 주세요. 확인 후 반영하고 수정하겠습니다.
 
 ---
 
